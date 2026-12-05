@@ -85,6 +85,7 @@ function presentIndexChartData(data, days) {
     changeValue: data.changeValue,
     source: data.source || '',
     warning: data.warning || '',
+    partial: Boolean(data.partial),
     tradingDay: data.tradingDay !== false,
     multiDay: Boolean(data.multiDay),
     days: Number(data.days) || days,
@@ -145,6 +146,35 @@ function parseTime(value) {
   }
   const parsed = Date.parse(raw.replace(' ', 'T'));
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function mergeChartRows(previousRows, nextRows, bounds) {
+  const byMinute = new Map();
+  const consider = (row, overwrite) => {
+    if (!row || !Number.isFinite(row.close) || !Number.isFinite(row.ts)) return;
+    if (
+      bounds &&
+      Number.isFinite(bounds.start) &&
+      Number.isFinite(bounds.end) &&
+      (row.ts < bounds.start || row.ts > bounds.end)
+    ) {
+      return;
+    }
+    const key = Math.floor(row.ts / 60000);
+    if (!overwrite && byMinute.has(key)) return;
+    byMinute.set(key, { ...row, ts: row.ts });
+  };
+  (previousRows || []).forEach((row) => consider(row, false));
+  (nextRows || []).forEach((row) => consider(row, true));
+  return [...byMinute.values()].sort((a, b) => a.ts - b.ts);
+}
+
+function chartSeriesStartsLate(rows, bounds) {
+  const real = (rows || []).filter(
+    (row) => row && !row.syntheticBaseline && Number.isFinite(row.ts) && Number.isFinite(row.close)
+  );
+  if (!real.length || !bounds || !(bounds.end > bounds.start)) return false;
+  return real[0].ts - bounds.start > (bounds.end - bounds.start) * 0.18;
 }
 
 function splitRowsByDay(rows) {
@@ -583,7 +613,8 @@ function createMarketPage(indexKey) {
           cached = presentIndexChartData(sharedRecord.data, days);
           this.indexChartCache[key] = cached;
         }
-        const ttl = period === this.data.session ? 7000 : 60000;
+        const ttl =
+          cached?.partial || chartSeriesStartsLate(cached?.rows, cached?.bounds) ? 4000 : period === this.data.session ? 7000 : 60000;
         const sharedFresh =
           sharedRecord &&
           Array.isArray(sharedRecord.data?.rows) &&
@@ -611,14 +642,27 @@ function createMarketPage(indexKey) {
             return;
           }
           if (!data || !data.ok) {
-            this.setData({
-              indexChartLoading: false,
-              indexChartError: (data && data.error) || '指数分时读取失败'
-            });
+            if (cached && cached.rows && cached.rows.length) {
+              this.applyIndexChart({ ...cached, partial: true });
+            } else if (!silent) {
+              this.setData({ indexChartLoading: true, indexChartError: '' });
+            }
             resolve();
             return;
           }
           const payload = presentIndexChartData(data, days);
+          const sameSession = !payload.multiDay;
+          if (cached && cached.rows && cached.rows.length) {
+            payload.rows = sameSession
+              ? mergeChartRows(cached.rows, payload.rows, payload.bounds)
+              : cached.rows.length > payload.rows.length
+                ? mergeChartRows(cached.rows, payload.rows, payload.bounds)
+                : payload.rows;
+            if (!payload.rows.length) payload.rows = cached.rows;
+          }
+          payload.partial = payload.multiDay
+            ? Boolean(data.partial)
+            : chartSeriesStartsLate(payload.rows, payload.bounds);
           this.indexChartCache[key] = payload;
           this.applyIndexChart(payload);
           resolve();
@@ -673,8 +717,9 @@ function createMarketPage(indexKey) {
           indexSource: payload.source || '指数分时',
           indexChartRows: rows,
           aiSectorSeries: aiMode ? payload.aiSectorSeries || [] : [],
-          indexChartLoading: false,
-          indexChartError: rows.length ? '' : '该时段暂无指数分时数据',
+          indexChartLoading: !rows.length && Boolean(payload.partial),
+          indexChartError:
+            rows.length || payload.partial ? '' : payload.warning || '该时段暂无指数分时数据',
           chartNotice: payload.warning || '',
           chartHighValue: Number.isFinite(chartHighValue) ? chartHighValue.toFixed(2) : '--',
           chartLowValue: Number.isFinite(chartLowValue) ? chartLowValue.toFixed(2) : '--',
