@@ -1591,6 +1591,12 @@ body.page-top10 .toolbar-left {
   display: none;
 }
 
+body.page-top10 .index-tabs {
+  margin-left: auto;
+  width: auto;
+  max-width: 100%;
+}
+
 .index-overview-title {
   padding-right: 78px;
 }
