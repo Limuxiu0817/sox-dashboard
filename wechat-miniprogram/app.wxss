@@ -1,0 +1,30 @@
+page {
+  background: #0f1115;
+  color: #ffffff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+view,
+text,
+scroll-view,
+canvas {
+  box-sizing: border-box;
+}
+
+.page {
+  min-height: 100vh;
+  padding: 28rpx 24rpx 40rpx;
+  background: #0f1115;
+}
+
+.positive {
+  color: #00b42a;
+}
+
+.negative {
+  color: #f53f3f;
+}
+
+.flat {
+  color: #86909c;
+}

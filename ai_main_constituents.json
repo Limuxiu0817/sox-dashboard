@@ -1,0 +1,272 @@
+[
+  {
+    "symbol": "NVDA",
+    "name": "英伟达",
+    "sector": "算力芯片与半导体设备",
+    "sectorKey": "compute",
+    "category": "算力芯片与半导体设备",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "AMD",
+    "name": "美国超微公司",
+    "sector": "算力芯片与半导体设备",
+    "sectorKey": "compute",
+    "category": "算力芯片与半导体设备",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "AVGO",
+    "name": "博通",
+    "sector": "算力芯片与半导体设备",
+    "sectorKey": "compute",
+    "category": "算力芯片与半导体设备",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "ARM",
+    "name": "Arm Holdings",
+    "sector": "算力芯片与半导体设备",
+    "sectorKey": "compute",
+    "category": "算力芯片与半导体设备",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "TSM",
+    "name": "台积电",
+    "sector": "算力芯片与半导体设备",
+    "sectorKey": "compute",
+    "category": "算力芯片与半导体设备",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "AMAT",
+    "name": "应用材料",
+    "sector": "算力芯片与半导体设备",
+    "sectorKey": "compute",
+    "category": "算力芯片与半导体设备",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "LRCX",
+    "name": "泛林集团",
+    "sector": "算力芯片与半导体设备",
+    "sectorKey": "compute",
+    "category": "算力芯片与半导体设备",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "KLAC",
+    "name": "科磊",
+    "sector": "算力芯片与半导体设备",
+    "sectorKey": "compute",
+    "category": "算力芯片与半导体设备",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "MU",
+    "name": "美光科技",
+    "sector": "存储",
+    "sectorKey": "storage",
+    "category": "存储",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "SNDK",
+    "name": "闪迪",
+    "sector": "存储",
+    "sectorKey": "storage",
+    "category": "存储",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "WDC",
+    "name": "西部数据",
+    "sector": "存储",
+    "sectorKey": "storage",
+    "category": "存储",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "STX",
+    "name": "希捷科技",
+    "sector": "存储",
+    "sectorKey": "storage",
+    "category": "存储",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "SKHY",
+    "name": "SK海力士",
+    "sector": "存储",
+    "sectorKey": "storage",
+    "category": "存储",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "LITE",
+    "name": "Lumentum",
+    "sector": "光通信与网络互联",
+    "sectorKey": "optical",
+    "category": "光通信与网络互联",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "COHR",
+    "name": "Coherent",
+    "sector": "光通信与网络互联",
+    "sectorKey": "optical",
+    "category": "光通信与网络互联",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "AAOI",
+    "name": "应用光电",
+    "sector": "光通信与网络互联",
+    "sectorKey": "optical",
+    "category": "光通信与网络互联",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "MRVL",
+    "name": "迈威尔科技",
+    "sector": "光通信与网络互联",
+    "sectorKey": "optical",
+    "category": "光通信与网络互联",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "CRDO",
+    "name": "Credo",
+    "sector": "光通信与网络互联",
+    "sectorKey": "optical",
+    "category": "光通信与网络互联",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "ANET",
+    "name": "Arista Networks",
+    "sector": "光通信与网络互联",
+    "sectorKey": "optical",
+    "category": "光通信与网络互联",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "CRWV",
+    "name": "CoreWeave",
+    "sector": "算力基建与云服务",
+    "sectorKey": "infra",
+    "category": "算力基建与云服务",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "IREN",
+    "name": "IREN",
+    "sector": "算力基建与云服务",
+    "sectorKey": "infra",
+    "category": "算力基建与云服务",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "NBIS",
+    "name": "Nebius",
+    "sector": "算力基建与云服务",
+    "sectorKey": "infra",
+    "category": "算力基建与云服务",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "MSFT",
+    "name": "微软",
+    "sector": "算力基建与云服务",
+    "sectorKey": "infra",
+    "category": "算力基建与云服务",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "AMZN",
+    "name": "亚马逊",
+    "sector": "算力基建与云服务",
+    "sectorKey": "infra",
+    "category": "算力基建与云服务",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "GOOGL",
+    "name": "谷歌-A",
+    "sector": "算力基建与云服务",
+    "sectorKey": "infra",
+    "category": "算力基建与云服务",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "ORCL",
+    "name": "甲骨文",
+    "sector": "算力基建与云服务",
+    "sectorKey": "infra",
+    "category": "算力基建与云服务",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "SPCX",
+    "name": "SpaceX",
+    "sector": "算力基建与云服务",
+    "sectorKey": "infra",
+    "category": "算力基建与云服务",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "ANT",
+    "name": "Anthropic",
+    "sector": "大模型",
+    "sectorKey": "models",
+    "category": "大模型",
+    "market": "US",
+    "public": true
+  },
+  {
+    "symbol": "02513.HK",
+    "name": "智谱",
+    "sector": "大模型",
+    "sectorKey": "models",
+    "category": "大模型",
+    "market": "HK",
+    "public": true
+  },
+  {
+    "symbol": "00100.HK",
+    "name": "MiniMax",
+    "sector": "大模型",
+    "sectorKey": "models",
+    "category": "大模型",
+    "market": "HK",
+    "public": true
+  }
+]

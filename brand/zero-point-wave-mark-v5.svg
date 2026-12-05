@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="arc" x1="260" y1="250" x2="770" y2="780" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff9e9"/>
+      <stop offset="0.43" stop-color="#dbeadf"/>
+      <stop offset="0.7" stop-color="#73d7b4"/>
+      <stop offset="1" stop-color="#41dcaa"/>
+    </linearGradient>
+    <radialGradient id="light" cx="0" cy="0" r="1" gradientTransform="translate(512 512) rotate(90) scale(460)">
+      <stop offset="0" stop-color="#173a30" stop-opacity="0.7"/>
+      <stop offset="0.68" stop-color="#0b211c" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#071215" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1024" height="1024" fill="#071215"/>
+  <circle cx="512" cy="512" r="470" fill="url(#light)"/>
+
+  <circle
+    cx="512"
+    cy="512"
+    r="278"
+    pathLength="1000"
+    fill="none"
+    stroke="url(#arc)"
+    stroke-width="40"
+    stroke-linecap="round"
+    stroke-dasharray="210 40 210 40 210 40 210 40"
+    transform="rotate(25 512 512)"
+  />
+
+  <circle cx="512" cy="512" r="44" fill="none" stroke="#f6c15a" stroke-opacity="0.24" stroke-width="3"/>
+  <circle cx="512" cy="512" r="17" fill="#f6c15a"/>
+  <circle cx="506" cy="506" r="4.5" fill="#fff9e8"/>
+
+  <path d="M388 512H462" stroke="#75dcb9" stroke-opacity="0.52" stroke-width="3" stroke-linecap="round"/>
+  <path d="M562 512H636" stroke="#75dcb9" stroke-opacity="0.52" stroke-width="3" stroke-linecap="round"/>
+</svg>

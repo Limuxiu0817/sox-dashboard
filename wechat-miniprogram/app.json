@@ -1,0 +1,43 @@
+{
+  "pages": [
+    "pages/index/index",
+    "pages/ndx/index",
+    "pages/top10/index",
+    "pages/ai/index",
+    "pages/detail/index"
+  ],
+  "window": {
+    "backgroundTextStyle": "dark",
+    "backgroundColor": "#0f1115",
+    "navigationBarBackgroundColor": "#0f1115",
+    "navigationBarTitleText": "零点波动",
+    "navigationBarTextStyle": "white"
+  },
+  "tabBar": {
+    "custom": true,
+    "color": "#6b6f78",
+    "selectedColor": "#37DFA0",
+    "backgroundColor": "#151821",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "半导体 SOX"
+      },
+      {
+        "pagePath": "pages/ndx/index",
+        "text": "纳指100"
+      },
+      {
+        "pagePath": "pages/top10/index",
+        "text": "美股市值前十五"
+      },
+      {
+        "pagePath": "pages/ai/index",
+        "text": "AI主线"
+      }
+    ]
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json"
+}

@@ -1,0 +1,92 @@
+[
+  {
+    "symbol": "AAPL",
+    "name": "苹果",
+    "marketCap": 5074783276220,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "MSFT",
+    "name": "微软",
+    "marketCap": 3700472745261.6,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "NVDA",
+    "name": "英伟达",
+    "marketCap": 3518118000000,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "GOOGL",
+    "name": "谷歌-A",
+    "marketCap": 3352082040000,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "GOOG",
+    "name": "谷歌-C",
+    "marketCap": 3331919880000,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "AMZN",
+    "name": "亚马逊",
+    "marketCap": 2782977405815.22,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "SPCX",
+    "name": "SpaceX",
+    "marketCap": 1880026649236.87,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "TSM",
+    "name": "台积电",
+    "marketCap": 1826079576000,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "AVGO",
+    "name": "博通",
+    "marketCap": 1654778792702.25,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "META",
+    "name": "Meta Platforms",
+    "marketCap": 1524082159863.66,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "TSLA",
+    "name": "特斯拉",
+    "marketCap": 1479952102561.86,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "ANT",
+    "name": "Anthropic",
+    "marketCap": 1284552639958.92,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "LLY",
+    "name": "礼来",
+    "marketCap": 1271059426284.72,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "BRK.A",
+    "name": "伯克希尔-A",
+    "marketCap": 1216641214000,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  },
+  {
+    "symbol": "BRK.B",
+    "name": "伯克希尔-B",
+    "marketCap": 1215310188551.76,
+    "_updatedAt": "2026-11-20T04:33:38.000Z"
+  }
+]

@@ -1,0 +1,507 @@
+[
+  {
+    "symbol": "AAPL",
+    "name": "苹果",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "AMAT",
+    "name": "应用材料",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "AMGN",
+    "name": "安进",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "CMCSA",
+    "name": "康卡斯特",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "INTC",
+    "name": "英特尔",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "KLAC",
+    "name": "科磊",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "PCAR",
+    "name": "帕卡",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "CTAS",
+    "name": "信达思",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "PAYX",
+    "name": "沛齐",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "LRCX",
+    "name": "泛林集团",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ADSK",
+    "name": "欧特克",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ROST",
+    "name": "罗斯百货",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MNST",
+    "name": "怪物饮料",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MSFT",
+    "name": "微软",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ADBE",
+    "name": "Adobe",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "FAST",
+    "name": "快扣",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "CSCO",
+    "name": "思科",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "REGN",
+    "name": "再生元制药公司",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "IDXX",
+    "name": "爱德士",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "VRTX",
+    "name": "福泰制药",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ODFL",
+    "name": "Old Dominion Freight",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "QCOM",
+    "name": "高通",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "GILD",
+    "name": "吉利德科学",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "SNPS",
+    "name": "新思科技",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "SBUX",
+    "name": "星巴克",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "INTU",
+    "name": "财捷",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MCHP",
+    "name": "微芯科技",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ORLY",
+    "name": "奥莱利",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "COST",
+    "name": "好市多",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "CPRT",
+    "name": "Copart",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ASML",
+    "name": "阿斯麦",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "TTWO",
+    "name": "Take-Two互动软件",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "AMZN",
+    "name": "亚马逊",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MSTR",
+    "name": "Strategy",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "NVDA",
+    "name": "英伟达",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "BKNG",
+    "name": "Booking Holdings",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ISRG",
+    "name": "直觉外科公司",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MRVL",
+    "name": "迈威尔科技",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ADI",
+    "name": "亚德诺",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "AEP",
+    "name": "美国电力",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "AMD",
+    "name": "美国超微公司",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ADP",
+    "name": "自动数据处理",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "CDNS",
+    "name": "铿腾电子",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "CSX",
+    "name": "CSX运输",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "HON",
+    "name": "霍尼韦尔",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MAR",
+    "name": "万豪酒店",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MU",
+    "name": "美光科技",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "XEL",
+    "name": "埃克西尔能源",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "EXC",
+    "name": "埃克斯龙电力",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "PEP",
+    "name": "百事可乐",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ROP",
+    "name": "儒博",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "TER",
+    "name": "泰瑞达",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "TXN",
+    "name": "德州仪器",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "WDC",
+    "name": "西部数据",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "WMT",
+    "name": "沃尔玛",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "AXON",
+    "name": "Axon Enterprise",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MDLZ",
+    "name": "亿滋",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "NFLX",
+    "name": "奈飞",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "STX",
+    "name": "希捷科技",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ALNY",
+    "name": "阿里拉姆制药",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "GOOGL",
+    "name": "谷歌-A",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MPWR",
+    "name": "Monolithic Power Systems",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "DXCM",
+    "name": "德康医疗",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "TMUS",
+    "name": "T-Mobile US",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MELI",
+    "name": "Mercado Libre",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "KDP",
+    "name": "Keurig Dr Pepper",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "NBIS",
+    "name": "Nebius",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "AVGO",
+    "name": "博通",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "FTNT",
+    "name": "飞塔信息",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "TSLA",
+    "name": "特斯拉",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "NXPI",
+    "name": "恩智浦",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "FANG",
+    "name": "Diamondback Energy",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "META",
+    "name": "Meta Platforms",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "PANW",
+    "name": "Palo Alto Networks",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "WDAY",
+    "name": "Workday",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "GOOG",
+    "name": "谷歌-C",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "PYPL",
+    "name": "PayPal",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "SHOP",
+    "name": "Shopify",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "LITE",
+    "name": "Lumentum",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "CCEP",
+    "name": "可口可乐欧洲太平洋",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "BKR",
+    "name": "Baker Hughes",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "PDD",
+    "name": "拼多多",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "MRNA",
+    "name": "Moderna, Inc.",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "CRWD",
+    "name": "CrowdStrike",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "DDOG",
+    "name": "Datadog",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "RKLB",
+    "name": "Rocket Lab",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "PLTR",
+    "name": "Palantir",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ABNB",
+    "name": "爱彼迎",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "DASH",
+    "name": "DoorDash",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "APP",
+    "name": "Applovin",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "CEG",
+    "name": "Constellation Energy",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "GEHC",
+    "name": "GE HealthCare Technologies",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "LIN",
+    "name": "林德气体",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ARM",
+    "name": "Arm Holdings",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "TRI",
+    "name": "汤森路透",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "FER",
+    "name": "Ferrovial SE",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "ALAB",
+    "name": "Astera Labs",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "SNDK",
+    "name": "闪迪",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "CRWV",
+    "name": "CoreWeave",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "SPCX",
+    "name": "SpaceX",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  },
+  {
+    "symbol": "HONA",
+    "name": "Honeywell Aerospace",
+    "_updatedAt": "2026-11-19T14:04:35.850Z"
+  }
+]

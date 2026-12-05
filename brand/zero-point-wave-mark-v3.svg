@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ring" x1="340" y1="320" x2="684" y2="680" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f3f7f2"/>
+      <stop offset="0.58" stop-color="#d9e4de"/>
+      <stop offset="1" stop-color="#9abdb1"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="110" y1="512" x2="914" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#25bd8d"/>
+      <stop offset="0.5" stop-color="#49e2ae"/>
+      <stop offset="1" stop-color="#8ceac8"/>
+    </linearGradient>
+    <radialGradient id="wash" cx="0" cy="0" r="1" gradientTransform="translate(512 512) rotate(90) scale(420)">
+      <stop offset="0" stop-color="#17352e" stop-opacity="0.72"/>
+      <stop offset="0.7" stop-color="#0c201c" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#071215" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1024" height="1024" fill="#071215"/>
+  <circle cx="512" cy="512" r="432" fill="url(#wash)"/>
+
+  <circle
+    cx="512"
+    cy="512"
+    r="170"
+    pathLength="1000"
+    fill="none"
+    stroke="url(#ring)"
+    stroke-width="14"
+    stroke-linecap="round"
+    stroke-dasharray="455 45 455 45"
+  />
+
+  <path
+    d="M112 512C250 354 382 354 512 512C642 670 774 670 912 512"
+    fill="none"
+    stroke="url(#wave)"
+    stroke-width="9"
+    stroke-linecap="round"
+  />
+
+  <circle cx="512" cy="512" r="30" fill="none" stroke="#f5bd55" stroke-opacity="0.34" stroke-width="2"/>
+  <circle cx="512" cy="512" r="12" fill="#f5bd55"/>
+  <circle cx="507.5" cy="507.5" r="3" fill="#fff8e3"/>
+</svg>

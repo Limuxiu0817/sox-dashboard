@@ -1,0 +1,21 @@
+# Futu OpenD 官方二进制最小配置
+# 覆盖官方默认文件即可。字段解释见 deploy/FUTU-OPEND.md 第三节。
+# 注意：不要改文件名，FutuOpenD 启动时默认读同目录下的这个名字。
+<?xml version="1.0" encoding="UTF-8" ?>
+<futuOpenD>
+    <!-- 只让本机 server.js 连，避免暴露到公网 -->
+    <ip>127.0.0.1</ip>
+    <!-- server.js 默认读 11111，不要改；改了就要同步 ecosystem.config.js 里 FUTU_PORT -->
+    <api_port>11111</api_port>
+    <!-- 日志语言：chs=中文，en=英文 -->
+    <lang>chs</lang>
+    <!-- 日志级别：no / debug / info -->
+    <log_level>info</log_level>
+    <!-- 行情权限被手机 App 踢走时自动抢回（OpenD 常驻服务器，不会在手机上看行情） -->
+    <auto_hold_quote_right>1</auto_hold_quote_right>
+
+    <!-- ============ 以下项目不用 ============ -->
+    <!-- 交易接口没用到，RSA 私钥不配 -->
+    <!-- WebSocket 不启用（小程序走 HTTP + Node，不用直连 OpenD） -->
+    <!-- future_trade_api_time_zone 不配置 -->
+</futuOpenD>

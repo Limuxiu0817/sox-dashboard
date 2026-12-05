@@ -1,0 +1,199 @@
+<view class="page {{themeClass}}">
+  <view class="header">
+    <view class="header-copy">
+      <text class="kicker">{{headerKicker}}</text>
+      <text class="title">{{indexTitle}}</text>
+      <text class="subtitle">{{top10Mode ? '实时总市值排名 · 个人数据观察' : '分时轨迹 · 成分股变化记录'}}</text>
+    </view>
+    <view class="header-actions">
+      <button class="header-icon-button" bindtap="toggleTheme" aria-label="切换主题">
+        <text>{{themeIcon}}</text>
+      </button>
+      <button
+        wx:if="{{!top10Mode}}"
+        class="header-icon-button {{repairing ? 'repairing' : ''}}"
+        bindtap="repairMarket"
+        aria-label="检测修复行情"
+      >
+        <image class="repair-icon-image" src="{{repairIconSrc}}" mode="aspectFit" />
+      </button>
+      <button
+        class="header-icon-button {{refreshing ? 'refreshing' : ''}}"
+        bindtap="refreshPage"
+        aria-label="刷新行情"
+      >
+        <image class="refresh-icon-image" src="{{refreshIconSrc}}" mode="aspectFit" />
+      </button>
+    </view>
+  </view>
+
+  <view class="status-line">
+    <view class="status-left">
+      <text class="status-dot"></text>
+      <text class="source">{{source}}</text>
+      <text class="status-separator">·</text>
+      <text class="et-time">{{etTime}}</text>
+      <text class="status-separator">·</text>
+      <text class="refresh-hint">{{lastUpdatedHint}}</text>
+    </view>
+    <text class="session-badge">{{sessionLabel}}</text>
+  </view>
+
+  <view wx:if="{{!top10Mode}}" class="tabs period-tabs">
+    <view class="row-tabs {{indexMultiDay ? 'multi' : ''}}">
+      <view
+        wx:for="{{periodTabs}}"
+        wx:key="key"
+        class="period-tab {{activeTabKey === item.key ? 'active' : ''}}"
+        data-key="{{item.key}}"
+        bindtap="changeSort"
+      >
+        <text>{{item.label}}</text>
+        <text wx:if="{{!indexMultiDay && periodSort === item.key}}" class="sort-arrow">{{sortAsc ? '↑' : '↓'}}</text>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{!top10Mode}}" class="chart-panel">
+    <view class="panel-heading">
+      <view wx:if="{{indexChartRows.length}}" class="chart-stats">
+        <view class="chart-stat-group">
+          <view class="chart-stat-line">
+            <text class="chart-stat-label">最高</text>
+            <text class="chart-stat-value chart-range-high">{{chartHighValue}}</text>
+          </view>
+          <view class="chart-stat-line">
+            <text class="chart-stat-label">最低</text>
+            <text class="chart-stat-value chart-range-low">{{chartLowValue}}</text>
+          </view>
+        </view>
+        <view class="chart-stat-group">
+          <view class="chart-stat-line">
+            <text class="chart-stat-label">昨收</text>
+            <text class="chart-stat-value chart-range-preclose">{{chartPreCloseValue}}</text>
+          </view>
+          <view class="chart-stat-line">
+            <text class="chart-stat-label">振幅</text>
+            <text class="chart-stat-value chart-range-amplitude">{{chartAmplitudeValue}}</text>
+          </view>
+        </view>
+        <view class="chart-stat-group">
+          <view class="chart-stat-line">
+            <text class="chart-stat-label">历史最高</text>
+            <text class="chart-stat-value chart-range-high">{{chartYearHighValue}}</text>
+          </view>
+          <view class="chart-stat-line">
+            <text class="chart-stat-label">历史最低</text>
+            <text class="chart-stat-value chart-range-low">{{chartYearLowValue}}</text>
+          </view>
+        </view>
+      </view>
+      <view class="panel-heading-side">
+        <view class="index-mode-toggle" bindtap="changeMode">
+          <text>{{indexMultiDay ? '当日' : '多日线'}}</text>
+        </view>
+        <view class="panel-heading-quote">
+          <text class="panel-price">{{panelPriceValue}}</text>
+          <view class="panel-change-line">
+            <text class="{{indexColor}}">{{indexChange}}</text>
+            <text class="{{indexColor}}">{{indexChangeValue}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+    <scroll-view wx:if="{{aiMode && aiSectorSeries.length}}" scroll-x class="ai-chart-legend-scroll">
+      <view class="ai-chart-legend">
+        <view wx:for="{{aiSectorSeries}}" wx:key="key" class="ai-chart-legend-item">
+          <text class="ai-chart-legend-swatch" style="background-color: {{item.color}}"></text>
+          <text class="ai-chart-legend-name">{{item.name}}</text>
+          <text class="ai-chart-legend-change {{item.changeClass}}">{{item.changeText}}</text>
+        </view>
+      </view>
+    </scroll-view>
+    <view class="chart-wrap">
+      <canvas type="2d" id="indexChart" class="index-chart"></canvas>
+      <view wx:if="{{indexChartLoading}}" class="chart-overlay">正在读取指数分时...</view>
+      <view wx:elif="{{indexChartError}}" class="chart-overlay error">{{indexChartError}}</view>
+      <view wx:elif="{{!indexChartRows.length}}" class="chart-overlay">该时段分时正在累积，稍后自动更新</view>
+    </view>
+    <view wx:if="{{chartNotice}}" class="chart-notice">{{chartNotice}}</view>
+    <view class="axis-footer">
+      <text>{{chartStartLabel}}</text>
+      <text>{{chartEndCaption}} {{chartEndLabel}}</text>
+    </view>
+  </view>
+
+  <view wx:if="{{aiMode && aiSectorOverview}}" class="ai-sector-panel">
+    <view class="ai-sector-heading">
+      <text class="ai-sector-title">AI 五大板块</text>
+      <text class="ai-sector-note">{{aiSectorOverview.liveSectorCount}}/{{aiSectorOverview.totalSectorCount}} 个板块有效 · 板块等权</text>
+    </view>
+    <scroll-view scroll-x class="ai-sector-scroll">
+      <view class="ai-sector-list">
+        <view
+          wx:for="{{aiSectorOverview.sectors}}"
+          wx:key="key"
+          class="ai-sector-card"
+        >
+          <view class="ai-sector-top">
+            <text class="ai-sector-name">{{item.name}}</text>
+            <text class="ai-sector-change {{item.changeClass}}">{{item.changeText}}</text>
+          </view>
+          <text class="ai-sector-level">{{item.levelText}}</text>
+          <text class="ai-sector-meta">{{item.available}}/{{item.publicCount}} 只有效 · 涨 {{item.advances}} 跌 {{item.declines}}</text>
+          <view class="ai-sector-members">
+            <view
+              wx:for="{{item.members}}"
+              wx:for-item="member"
+              wx:key="symbol"
+              class="ai-sector-member"
+            >
+              <text class="ai-member-symbol">{{member.symbol}}</text>
+              <text class="ai-member-change {{member.changeClass}}">{{member.changeText}}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
+
+  <view class="list-heading">
+    <view>
+      <text class="list-title">{{listTitle}}</text>
+      <text class="list-subtitle">{{listSubtitle}}</text>
+    </view>
+    <text class="stock-count">{{stockCount}} 只</text>
+  </view>
+
+  <text wx:if="{{error}}" class="error">{{error}}</text>
+
+  <view class="stock-list">
+    <view
+      wx:for="{{stocks}}"
+      wx:key="symbol"
+      class="stock-row"
+      data-symbol="{{item.symbol}}"
+      bindtap="openDetail"
+    >
+      <text class="rank">{{index + 1}}</text>
+      <view class="identity">
+        <view class="identity-top">
+          <text class="symbol">{{item.symbol}}</text>
+          <text class="name">{{item.name}}</text>
+        </view>
+        <view class="identity-bottom">
+          <text class="category">{{item.category}}</text>
+        </view>
+      </view>
+      <view class="live-quote">
+        <text class="live-label">最新价</text>
+        <text class="live-price {{item.liveColor}}">{{item.livePrice}}</text>
+      </view>
+      <view class="row-quote">
+        <text class="change {{item.color}}">{{item.displayValue}}</text>
+        <text class="view-detail">查看分时 ›</text>
+      </view>
+    </view>
+    <view wx:if="{{!stocks.length && loading}}" class="empty">正在读取行情...</view>
+  </view>
+</view>

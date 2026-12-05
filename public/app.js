@@ -1,0 +1,1886 @@
+const PERIOD_KEYS = ['pre', 'regular', 'post', 'overnight', 'full'];
+const PERIOD_LIST = ['pre', 'regular', 'post', 'overnight', 'full'];
+const PERIOD_NAMES = {
+  pre: '盘前',
+  regular: '盘中',
+  post: '盘后',
+  overnight: '夜盘',
+  full: '全天'
+};
+const MULTI_DAY_OPTIONS = [2, 3, 4, 5, 10];
+const AI_SECTOR_COLORS = {
+  compute: '#38bdf8',
+  storage: '#f5b942',
+  optical: '#a78bfa',
+  infra: '#fb923c',
+  models: '#f472b6'
+};
+const SORT_KEYS = [...PERIOD_KEYS, 'marketCap'];
+const THEME_KEY = 'sox-theme';
+const POLL_LIVE_MS = 1000;
+const POLL_IDLE_MS = 10000;
+const POLL_HIDDEN_MS = 15000;
+const CHART_REFRESH_MS = 5000;
+const CHART_RETRY_MS = 3000;
+
+const state = {
+  data: null,
+  sortKey: null,
+  periodSortKey: null,
+  marketCapAsc: false,
+  periodAsc: false,
+  indexKey: 'sox',
+  indexMultiDay: false,
+  indexDays: 2,
+  loading: false,
+  dataCache: new Map(),
+  modalRows: null,
+  modalBounds: null,
+  modalCache: new Map(),
+  chartInFlight: new Map(),
+  metaCache: new Map(),
+  modalPeriod: 'regular',
+  modalPeriodManual: false,
+  modalStockSymbol: null,
+  modalMarket: 'US',
+  lastChartRefresh: 0,
+  indexChartRows: null,
+  indexChartBounds: null,
+  indexChartMeta: null,
+  indexChartCache: new Map(),
+  indexChartRequestId: 0,
+  indexChartLoading: false,
+  indexChartError: '',
+  repairingIndex: false,
+  lastIndexChartRefresh: 0,
+  rowMap: new Map(),
+  animateNextRender: false
+};
+
+const els = {
+  eyebrow: document.getElementById('eyebrow'),
+  pageTitle: document.getElementById('pageTitle'),
+  indexTabs: document.getElementById('indexTabs'),
+  sourceName: document.getElementById('sourceName'),
+  sourceDot: document.getElementById('sourceDot'),
+  etTime: document.getElementById('etTime'),
+  beijingTime: document.getElementById('beijingTime'),
+  sessionBadge: document.getElementById('sessionBadge'),
+  segments: document.getElementById('segments'),
+  tableBody: document.getElementById('tableBody'),
+  table: document.getElementById('stockTable'),
+  updateMeta: document.getElementById('updateMeta'),
+  errorText: document.getElementById('errorText'),
+  refreshButton: document.getElementById('refreshButton'),
+  repairButton: document.getElementById('repairButton'),
+  repairButtonText: document.getElementById('repairButtonText'),
+  themeButton: document.getElementById('themeButton'),
+  stockModal: document.getElementById('stockModal'),
+  modalClose: document.getElementById('modalClose'),
+  modalSymbol: document.getElementById('modalSymbol'),
+  modalName: document.getElementById('modalName'),
+  modalPrice: document.getElementById('modalPrice'),
+  modalChange: document.getElementById('modalChange'),
+  modalChangeValue: document.getElementById('modalChangeValue'),
+  chartTabs: document.getElementById('chartTabs'),
+  chartSummary: document.getElementById('chartSummary'),
+  summaryStart: document.getElementById('summaryStart'),
+  summaryEnd: document.getElementById('summaryEnd'),
+  summaryRangeHigh: document.getElementById('summaryRangeHigh'),
+  summaryRangeLow: document.getElementById('summaryRangeLow'),
+  summaryHigh: document.getElementById('summaryHigh'),
+  summaryLow: document.getElementById('summaryLow'),
+  indexChart: document.getElementById('indexChart'),
+  indexOverview: document.querySelector('.index-overview'),
+  aiSectorPanel: document.getElementById('aiSectorPanel'),
+  aiSectorLegend: document.getElementById('aiSectorLegend'),
+  indexModeButton: document.getElementById('indexModeButton'),
+  indexChartTitle: document.getElementById('indexChartTitle'),
+  indexChartPeriod: document.getElementById('indexChartPeriod'),
+  indexChartSource: document.getElementById('indexChartSource'),
+  indexChartPrice: document.getElementById('indexChartPrice'),
+  indexChartChange: document.getElementById('indexChartChange'),
+  indexChartChangeValue: document.getElementById('indexChartChangeValue'),
+  indexChartRange: document.getElementById('indexChartRange'),
+  indexChartHigh: document.getElementById('indexChartHigh'),
+  indexChartLow: document.getElementById('indexChartLow'),
+  indexChartYearHigh: document.getElementById('indexChartYearHigh'),
+  indexChartYearLow: document.getElementById('indexChartYearLow'),
+  indexChartOpen: document.getElementById('indexChartOpen'),
+  indexChartAverage: document.getElementById('indexChartAverage'),
+  indexChartPreClose: document.getElementById('indexChartPreClose'),
+  indexChartAmplitude: document.getElementById('indexChartAmplitude'),
+  indexChartAdvances: document.getElementById('indexChartAdvances'),
+  indexChartDeclines: document.getElementById('indexChartDeclines'),
+  indexChartUnchanged: document.getElementById('indexChartUnchanged'),
+  indexChartConstituents: document.getElementById('indexChartConstituents'),
+  indexMarketNotice: document.getElementById('indexMarketNotice'),
+  indexChartMessage: document.getElementById('indexChartMessage'),
+  indexChartStart: document.getElementById('indexChartStart'),
+  indexChartEnd: document.getElementById('indexChartEnd'),
+  minuteChart: document.getElementById('minuteChart'),
+  modalVwap: document.getElementById('modalVwap'),
+  chartMessage: document.getElementById('chartMessage'),
+  chartNote: document.getElementById('chartNote')
+};
+
+function formatPrice(value) {
+  if (value === null || value === undefined) return '--';
+  return Number(value).toFixed(2);
+}
+
+function formatPct(value) {
+  if (value === null || value === undefined) return '--';
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${Number(value).toFixed(2)}%`;
+}
+
+function formatChangeValue(value) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '--';
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${Number(value).toFixed(2)}`;
+}
+
+function formatInteger(value) {
+  const number = Number(value);
+  if (value === null || value === undefined || !Number.isFinite(number)) return '--';
+  return Math.trunc(number).toString();
+}
+
+function formatMarketCap(value) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '--';
+  if (value >= 1e12) return `${(value / 1e12).toFixed(2)}万亿`;
+  if (value >= 1e8) return `${(value / 1e8).toFixed(2)}亿`;
+  if (value >= 1e4) return `${(value / 1e4).toFixed(2)}万`;
+  return value.toFixed(0);
+}
+
+function metricClass(value) {
+  if (value === null || value === undefined || value === 0) return 'flat';
+  return value > 0 ? 'positive' : 'negative';
+}
+
+function comparePriceClass(value, previousClose) {
+  const current = Number(value);
+  const previous = Number(previousClose);
+  if (!Number.isFinite(current) || !Number.isFinite(previous) || previous <= 0) return 'flat';
+  if (current === previous) return 'flat';
+  return current > previous ? 'positive' : 'negative';
+}
+
+function traceMonotoneSeries(ctx, points) {
+  if (!Array.isArray(points) || !points.length) return;
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  if (points.length === 1) return;
+  if (points.length === 2) {
+    ctx.lineTo(points[1].x, points[1].y);
+    return;
+  }
+  const slopes = [];
+  const widths = [];
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const width = Math.max(0.0001, points[index + 1].x - points[index].x);
+    widths.push(width);
+    slopes.push((points[index + 1].y - points[index].y) / width);
+  }
+  const tangents = new Array(points.length).fill(0);
+  tangents[0] = slopes[0];
+  tangents[points.length - 1] = slopes[slopes.length - 1];
+  for (let index = 1; index < points.length - 1; index += 1) {
+    const previousSlope = slopes[index - 1];
+    const nextSlope = slopes[index];
+    if (previousSlope * nextSlope <= 0) {
+      tangents[index] = 0;
+      continue;
+    }
+    const previousWidth = widths[index - 1];
+    const nextWidth = widths[index];
+    const firstWeight = 2 * nextWidth + previousWidth;
+    const secondWeight = nextWidth + 2 * previousWidth;
+    tangents[index] =
+      (firstWeight + secondWeight) /
+      (firstWeight / previousSlope + secondWeight / nextSlope);
+  }
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const from = points[index];
+    const to = points[index + 1];
+    const width = widths[index];
+    ctx.bezierCurveTo(
+      from.x + width / 3,
+      from.y + (tangents[index] * width) / 3,
+      to.x - width / 3,
+      to.y - (tangents[index + 1] * width) / 3,
+      to.x,
+      to.y
+    );
+  }
+}
+
+function splitRowsByDay(rows) {
+  if (!Array.isArray(rows) || !rows.length) return [];
+  const sorted = [...rows].sort((a, b) => a.ts - b.ts);
+  const segments = [];
+  let segment = [];
+  let previous = null;
+  for (const row of sorted) {
+    if (previous && row.ts - previous.ts > 10 * 60 * 1000) {
+      if (segment.length) segments.push(segment);
+      segment = [];
+    }
+    segment.push(row);
+    previous = row;
+  }
+  if (segment.length) segments.push(segment);
+  return segments;
+}
+
+function applyTheme(theme) {
+  document.body.classList.toggle('dark', theme === 'dark');
+  localStorage.setItem(THEME_KEY, theme);
+  if (state.modalRows) drawMinuteChart(state.modalRows, state.modalBounds);
+  if (state.indexChartRows) {
+    drawIndexChart(
+      state.indexChartRows,
+      state.indexChartBounds,
+      state.indexChartMeta || {}
+    );
+  }
+}
+
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+function compareBy(key) {
+  return (a, b) => {
+    const av = a[key]?.changePct;
+    const bv = b[key]?.changePct;
+    const an = av === null || av === undefined ? -Infinity : av;
+    const bn = bv === null || bv === undefined ? -Infinity : bv;
+    return state.periodAsc ? an - bn : bn - an;
+  };
+}
+
+function compareMarketCap(a, b) {
+  const av = a.marketCap;
+  const bv = b.marketCap;
+  const an = av === null || av === undefined ? -Infinity : av;
+  const bn = bv === null || bv === undefined ? -Infinity : bv;
+  return state.marketCapAsc ? an - bn : bn - an;
+}
+
+function createRow(symbol) {
+  const tr = document.createElement('tr');
+  tr.dataset.symbol = symbol;
+  const makeCell = (className) => {
+    const td = document.createElement('td');
+    if (className) td.className = className;
+    tr.appendChild(td);
+    return td;
+  };
+  const cells = {
+    rank: makeCell('rank-col'),
+    symbol: makeCell('symbol-col'),
+    name: makeCell('name-col'),
+    category: makeCell('category-col'),
+    mcap: makeCell('mcap-col'),
+    periods: {}
+  };
+  PERIOD_KEYS.forEach((key) => {
+    const td = makeCell();
+    const metric = document.createElement('div');
+    metric.className = 'metric flat';
+    const chg = document.createElement('div');
+    chg.className = 'chg';
+    chg.textContent = '--';
+    const px = document.createElement('div');
+    px.className = 'px';
+    metric.append(chg, px);
+    td.appendChild(metric);
+    cells.periods[key] = { td, metric, chg, px, signature: '' };
+  });
+  cells.price = makeCell('price-col');
+  cells.time = makeCell('time-col');
+  return { tr, cells };
+}
+
+function updateMetric(cell, sessionValue, sorted) {
+  const price = sessionValue?.price ?? null;
+  const changePct = sessionValue?.changePct ?? null;
+  const cls = price === null ? 'flat' : metricClass(changePct);
+  const signature = `${cls}|${changePct}|${price}|${sorted ? 1 : 0}`;
+  if (cell.signature === signature) return;
+  cell.signature = signature;
+  cell.td.classList.toggle('sorted', Boolean(sorted));
+  cell.metric.className = `metric ${cls}`;
+  cell.chg.textContent = price === null ? '--' : formatPct(changePct);
+  cell.px.textContent = price === null ? '' : formatPrice(price);
+}
+
+function reorderRows(entries, animate) {
+  const tbody = els.tableBody;
+  const current = Array.from(tbody.children);
+  let changed = current.length !== entries.length;
+  if (!changed) {
+    for (let i = 0; i < entries.length; i += 1) {
+      if (current[i] !== entries[i].entry.tr) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return;
+
+  const before = animate ? entries.map(({ entry }) => entry.tr.getBoundingClientRect().top) : null;
+  if (animate) {
+    entries.forEach(({ entry }) => {
+      entry.tr.style.transition = 'none';
+      entry.tr.style.transform = '';
+    });
+  }
+  const fragment = document.createDocumentFragment();
+  entries.forEach(({ entry }) => fragment.appendChild(entry.tr));
+  tbody.appendChild(fragment);
+  if (!animate) return;
+
+  const after = entries.map(({ entry }) => entry.tr.getBoundingClientRect().top);
+  entries.forEach(({ entry }, index) => {
+    const delta = before[index] - after[index];
+    if (Math.abs(delta) < 1) return;
+    entry.tr.style.transform = `translateY(${delta}px)`;
+  });
+  requestAnimationFrame(() => {
+    entries.forEach(({ entry }) => {
+      entry.tr.style.transition = 'transform 260ms ease';
+      entry.tr.style.transform = '';
+    });
+  });
+}
+
+function renderTable() {
+  const stocks = state.data?.stocks || [];
+  const animate = state.animateNextRender;
+  state.animateNextRender = false;
+  els.tableBody.querySelectorAll('tr:not([data-symbol])').forEach((node) => node.remove());
+
+  const sorted = [...stocks].sort(
+    state.sortKey === 'marketCap' ? compareMarketCap : compareBy(state.sortKey)
+  );
+
+  const entries = sorted.map((stock, index) => {
+    let entry = state.rowMap.get(stock.symbol);
+    if (!entry) {
+      entry = createRow(stock.symbol);
+      state.rowMap.set(stock.symbol, entry);
+    }
+    const rankClass = index < 3 ? `top-${index + 1}` : '';
+    if (entry.tr.className !== rankClass) entry.tr.className = rankClass;
+    entry.tr.dataset.public = stock.public === false ? 'false' : 'true';
+    entry.tr.classList.toggle('private-company', stock.public === false);
+    setText(entry.cells.rank, String(index + 1));
+    setText(entry.cells.symbol, stock.symbol);
+    setText(entry.cells.name, stock.name);
+    if (entry.cells.name.title !== stock.name) entry.cells.name.title = stock.name;
+    setText(entry.cells.category, stock.category || '其他');
+    setText(entry.cells.mcap, formatMarketCap(stock.marketCap));
+    entry.cells.mcap.title =
+      stock.marketCapCurrency === 'HKD' ? '港元市值' : stock.marketCapCurrency === 'USD' ? '美元市值' : '';
+    PERIOD_KEYS.forEach((key) => {
+      updateMetric(entry.cells.periods[key], stock[key], key === state.sortKey);
+    });
+    setText(entry.cells.price, formatPrice(stock.full?.price));
+    const timeLabel =
+      state.sortKey === 'marketCap'
+        ? stock.full?.label || '--'
+        : stock[state.sortKey]?.label || stock.full?.label || '--';
+    setText(entry.cells.time, timeLabel);
+    return { entry, symbol: stock.symbol };
+  });
+
+  const keep = new Set(sorted.map((stock) => stock.symbol));
+  for (const [symbol, entry] of state.rowMap) {
+    if (!keep.has(symbol)) {
+      entry.tr.remove();
+      state.rowMap.delete(symbol);
+    }
+  }
+
+  reorderRows(entries, animate);
+}
+
+const ET_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false
+});
+const HK_TIME_FORMATTER = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Hong_Kong',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false
+});
+
+function formatEtTime(timestamp) {
+  if (!timestamp) return '--:--';
+  return ET_TIME_FORMATTER.format(new Date(timestamp));
+}
+
+const INDEX_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'America/New_York',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false
+});
+
+function formatIndexTime(timestamp) {
+  if (!timestamp) return '--';
+  return state.indexMultiDay
+    ? INDEX_DATE_TIME_FORMATTER.format(new Date(timestamp))
+    : formatEtTime(timestamp);
+}
+
+function formatHkTime(timestamp) {
+  if (!timestamp) return '--:--';
+  return HK_TIME_FORMATTER.format(new Date(timestamp));
+}
+
+function indexChartPeriodKey() {
+  if (state.indexMultiDay) return 'full';
+  if (state.sortKey === 'marketCap') return 'full';
+  if (PERIOD_KEYS.includes(state.sortKey)) return state.sortKey;
+  return chooseDefaultSort();
+}
+
+function indexDisplayName() {
+  if (state.indexKey === 'ndx') return '纳斯达克100指数';
+  if (state.indexKey === 'ai') return 'AI主线指数';
+  return '费城半导体指数';
+}
+
+function resetIndexChart(message) {
+  state.indexChartRows = null;
+  state.indexChartBounds = null;
+  state.indexChartMeta = null;
+  state.indexChartError = '';
+  els.indexChartPrice.textContent = '--';
+  els.indexChartChange.textContent = '--';
+  els.indexChartChangeValue.textContent = '--';
+  els.indexChartChange.className = 'flat';
+  els.indexChartChangeValue.className = 'flat';
+  els.indexChartRange.hidden = true;
+  els.indexChartHigh.textContent = '--';
+  els.indexChartLow.textContent = '--';
+  els.indexChartYearHigh.textContent = '--';
+  els.indexChartYearLow.textContent = '--';
+  els.indexChartOpen.textContent = '--';
+  els.indexChartAverage.textContent = '--';
+  els.indexChartPreClose.textContent = '--';
+  els.indexChartAmplitude.textContent = '--';
+  els.indexChartAdvances.textContent = '--';
+  els.indexChartDeclines.textContent = '--';
+  els.indexChartUnchanged.textContent = '--';
+  els.indexChartConstituents.textContent = '--';
+  els.indexChartSource.textContent = message || '正在读取指数分时';
+  els.indexChartStart.textContent = '--:--';
+  els.indexChartEnd.textContent = '--:--';
+  els.indexChartMessage.textContent = message || '正在读取指数分时…';
+  els.indexChartMessage.hidden = !message;
+  els.indexMarketNotice.hidden = true;
+  els.indexMarketNotice.textContent = '';
+  els.aiSectorLegend.hidden = true;
+  els.aiSectorLegend.replaceChildren();
+  const ctx = els.indexChart.getContext('2d');
+  ctx.clearRect(0, 0, els.indexChart.width, els.indexChart.height);
+}
+
+function renderAiSectorLegend(payload) {
+  const series =
+    state.indexKey === 'ai' && Array.isArray(payload?.aiSectorSeries)
+      ? payload.aiSectorSeries.filter((item) => item?.rows?.length)
+      : [];
+  els.aiSectorLegend.hidden = series.length === 0;
+  els.aiSectorLegend.replaceChildren();
+  for (const sector of series) {
+    const item = document.createElement('span');
+    item.className = 'ai-sector-legend-item';
+    const swatch = document.createElement('i');
+    swatch.style.backgroundColor = AI_SECTOR_COLORS[sector.key] || '#94a3b8';
+    const label = document.createElement('b');
+    label.textContent = sector.name;
+    const value = document.createElement('em');
+    value.className = Number.isFinite(sector.changePct)
+      ? metricClass(sector.changePct)
+      : 'flat';
+    value.textContent = Number.isFinite(sector.changePct)
+      ? formatPct(sector.changePct)
+      : '--';
+    item.append(swatch, label, value);
+    els.aiSectorLegend.appendChild(item);
+  }
+}
+
+function updateIndexOverview(payload) {
+  const preClose = Number.isFinite(payload.preClose) ? payload.preClose : null;
+  const price = Number.isFinite(payload.price) ? payload.price : null;
+  const changePct = Number.isFinite(payload.changePct) ? payload.changePct : null;
+  const changeValue =
+    Number.isFinite(payload.changeValue) && payload.changeValue !== null
+      ? payload.changeValue
+      : preClose !== null && price !== null
+        ? price - preClose
+        : null;
+  const cls = metricClass(changePct);
+  els.indexChartTitle.textContent = indexDisplayName();
+  els.indexChartPeriod.textContent = state.indexMultiDay
+    ? `${state.indexDays}日线`
+    : PERIOD_NAMES[indexChartPeriodKey()] || '--';
+  const coverage =
+    payload.estimated && Number.isFinite(payload.estimatedCoverage)
+      ? ` · 覆盖 ${(payload.estimatedCoverage * 100).toFixed(0)}%`
+      : '';
+  els.indexChartSource.textContent = `${payload.source || '指数分时'}${coverage}${
+    payload.stale ? ' · 数据延迟' : ''
+  }`;
+  els.indexChartPrice.textContent = formatPrice(price);
+  els.indexChartChange.textContent = formatPct(changePct);
+  els.indexChartChangeValue.textContent = formatChangeValue(changeValue);
+  els.indexChartHigh.textContent = formatPrice(payload.rangeHigh);
+  els.indexChartLow.textContent = formatPrice(payload.rangeLow);
+  els.indexChartYearHigh.textContent = formatPrice(payload.week52High);
+  els.indexChartYearLow.textContent = formatPrice(payload.week52Low);
+  els.indexChartOpen.textContent = formatPrice(payload.openPrice);
+  els.indexChartAverage.textContent = formatPrice(payload.averagePrice);
+  els.indexChartPreClose.textContent = formatPrice(preClose);
+  els.indexChartAmplitude.textContent = Number.isFinite(payload.amplitude)
+    ? `${Number(payload.amplitude).toFixed(2)}%`
+    : '--';
+  els.indexChartAdvances.textContent = formatInteger(payload.advances);
+  els.indexChartDeclines.textContent = formatInteger(payload.declines);
+  els.indexChartUnchanged.textContent = formatInteger(payload.unchanged);
+  els.indexChartConstituents.textContent = formatInteger(payload.constituentCount);
+  renderAiSectorLegend(payload);
+  els.indexChartChange.className = cls;
+  els.indexChartChangeValue.className = cls;
+  els.indexChartPrice.className = cls;
+  if (payload.bounds) {
+    els.indexChartStart.textContent = formatIndexTime(payload.bounds.start);
+    els.indexChartEnd.textContent = formatIndexTime(payload.bounds.end);
+  }
+}
+
+function drawIndexChart(rows, bounds, payload = {}) {
+  const canvas = els.indexChart;
+  const shell = canvas.parentElement;
+  const width = shell.clientWidth;
+  const height = shell.clientHeight;
+  const dpr = window.devicePixelRatio || 1;
+  const pixelWidth = Math.max(1, Math.floor(width * dpr));
+  const pixelHeight = Math.max(1, Math.floor(height * dpr));
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+  if (canvas.style.width !== '100%') canvas.style.width = '100%';
+  if (canvas.style.height !== '100%') canvas.style.height = '100%';
+
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  if (payload.warning) {
+    els.indexMarketNotice.textContent = payload.warning;
+    els.indexMarketNotice.hidden = false;
+  } else {
+    els.indexMarketNotice.hidden = true;
+  }
+
+  const validRows = (rows || []).filter(
+    (row) => Number.isFinite(row.close) && Number.isFinite(row.ts)
+  );
+  const sectorSeries =
+    state.indexKey === 'ai' && Array.isArray(payload.aiSectorSeries)
+      ? payload.aiSectorSeries
+          .map((sector) => ({
+            ...sector,
+            rows: (sector.rows || []).filter(
+              (row) => Number.isFinite(row.close) && Number.isFinite(row.ts)
+            )
+          }))
+          .filter((sector) => sector.rows.length)
+      : [];
+  if (!validRows.length) {
+    els.indexChartRange.hidden = true;
+    els.indexChartMessage.hidden = false;
+    els.indexChartMessage.textContent =
+      payload.warning || '该时段暂无指数分时，稍后自动更新';
+    return;
+  }
+  els.indexChartMessage.hidden = true;
+
+  const values = validRows.map((row) => row.close);
+  const times = validRows.map((row) => row.ts);
+  const preClose = Number.isFinite(payload.preClose) ? payload.preClose : null;
+  const sectorValues = sectorSeries.flatMap((sector) =>
+    sector.rows.map((row) => row.close)
+  );
+  const dataValues = [...values, ...sectorValues].filter(Number.isFinite);
+  let min = Math.min(...dataValues);
+  let max = Math.max(...dataValues);
+  const priceReference = Math.max(Math.abs(min), Math.abs(max), 1);
+  const rawRange = Math.max(max - min, priceReference * 0.0015);
+  const padding = rawRange * 0.12;
+  min -= padding;
+  max += padding;
+  if (Number.isFinite(preClose)) {
+    const tolerance = Math.max((max - min) * 0.2, priceReference * 0.001);
+    if (preClose >= min - tolerance && preClose <= max + tolerance) {
+      min = Math.min(min, preClose - padding * 0.2);
+      max = Math.max(max, preClose + padding * 0.2);
+    }
+  }
+  const range = max - min || 1;
+  const startTime =
+    bounds && Number.isFinite(bounds.start) && Number.isFinite(bounds.end)
+      ? bounds.start
+      : times[0];
+  const endTime =
+    bounds && Number.isFinite(bounds.start) && Number.isFinite(bounds.end)
+      ? bounds.end
+      : times[times.length - 1];
+  const span = endTime - startTime || 1;
+  const equalDayRanges = [];
+  if (state.indexMultiDay && payload.multiDay) {
+    const rangeMap = new Map();
+    for (const row of validRows) {
+      const key = row.dayKey || '';
+      if (!key) continue;
+      const range = rangeMap.get(key) || {
+        key,
+        start: row.ts,
+        end: row.ts
+      };
+      range.start = Math.min(range.start, row.ts);
+      range.end = Math.max(range.end, row.ts);
+      rangeMap.set(key, range);
+    }
+    equalDayRanges.push(
+      ...[...rangeMap.values()]
+        .sort((a, b) => a.start - b.start)
+        .map((range, index) => ({ ...range, index }))
+    );
+  }
+  const style = getComputedStyle(document.body);
+  const textColor = style.getPropertyValue('--muted').trim() || '#647282';
+  const surfaceColor = style.getPropertyValue('--surface').trim() || '#ffffff';
+  const borderColor = style.getPropertyValue('--border-soft').trim() || '#edf1f5';
+  const upColor = style.getPropertyValue('--up').trim() || '#07865b';
+  const downColor = style.getPropertyValue('--down').trim() || '#d0342c';
+  const markerHighColor = style.getPropertyValue('--marker-high').trim() || '#c88700';
+  const markerLowColor = style.getPropertyValue('--marker-low').trim() || '#0b9f91';
+  const lineColor =
+    preClose !== null && values[values.length - 1] < preClose ? downColor : upColor;
+  const pad = { left: 54, right: 12, top: 14, bottom: 10 };
+  const chartWidth = width - pad.left - pad.right;
+  const chartHeight = height - pad.top - pad.bottom;
+  const xAt = (time) => {
+    if (equalDayRanges.length > 1) {
+      const range =
+        equalDayRanges.find((item) => time >= item.start && time <= item.end) ||
+        (time < equalDayRanges[0].start
+          ? equalDayRanges[0]
+          : equalDayRanges[equalDayRanges.length - 1]);
+      const localSpan = range.end - range.start || 1;
+      const localRatio = Math.min(1, Math.max(0, (time - range.start) / localSpan));
+      return (
+        pad.left +
+        ((range.index + localRatio) / equalDayRanges.length) * chartWidth
+      );
+    }
+    return pad.left + Math.min(1, Math.max(0, (time - startTime) / span)) * chartWidth;
+  };
+  const yAt = (value) => pad.top + ((max - value) / range) * chartHeight;
+
+  ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif';
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i += 1) {
+    const y = pad.top + (i / 4) * chartHeight;
+    const value = max - (i / 4) * range;
+    const label = value.toFixed(2);
+    const labelWidth = ctx.measureText(label).width;
+    ctx.fillStyle = surfaceColor;
+    ctx.fillRect(2, y - 8, labelWidth + 8, 16);
+    ctx.strokeStyle = borderColor;
+    ctx.beginPath();
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(width - pad.right, y);
+    ctx.stroke();
+    ctx.fillStyle = textColor;
+    ctx.fillText(label, 6, y + 4);
+  }
+
+  if (state.indexMultiDay && payload.multiDay) {
+    const dayDividerColor = document.body.classList.contains('dark')
+      ? '#b8c3d1'
+      : '#8190a0';
+    const seenDays = new Set();
+    const dayStarts = [];
+    for (const row of validRows) {
+      const day = row.dayKey || '';
+      if (!day || seenDays.has(day)) continue;
+      seenDays.add(day);
+      dayStarts.push(row.ts);
+    }
+    for (const timestamp of dayStarts.slice(1)) {
+      const x = xAt(timestamp);
+      ctx.save();
+      ctx.globalAlpha = 0.72;
+      ctx.strokeStyle = dayDividerColor;
+      ctx.lineWidth = 0.9;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x, pad.top);
+      ctx.lineTo(x, height - pad.bottom);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  if (preClose !== null) {
+    const baselineY = yAt(preClose);
+    if (baselineY >= pad.top && baselineY <= height - pad.bottom) {
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = textColor;
+      ctx.globalAlpha = 0.65;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, baselineY);
+      ctx.lineTo(width - pad.right, baselineY);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = textColor;
+      ctx.textAlign = 'right';
+      ctx.fillText('昨收', width - pad.right, Math.max(12, baselineY - 4));
+      ctx.textAlign = 'left';
+    }
+  }
+
+  const hasLine = validRows.length > 1;
+  const traceRows = (segmentRows) => {
+    ctx.beginPath();
+    segmentRows.forEach((row, index) => {
+      const x = xAt(row.ts);
+      const y = yAt(row.close);
+      if (index === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+  };
+
+  for (const segment of splitRowsByDay(validRows)) {
+    if (segment.length <= 1) continue;
+    const gradient = ctx.createLinearGradient(0, pad.top, 0, height - pad.bottom);
+    gradient.addColorStop(0, `${lineColor}35`);
+    gradient.addColorStop(1, `${lineColor}00`);
+    traceRows(segment);
+    ctx.lineTo(xAt(segment[segment.length - 1].ts), height - pad.bottom);
+    ctx.lineTo(xAt(segment[0].ts), height - pad.bottom);
+    ctx.closePath();
+    ctx.fillStyle = gradient;
+    ctx.fill();
+    traceRows(segment);
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+
+  for (const sector of sectorSeries) {
+    const color = AI_SECTOR_COLORS[sector.key] || '#94a3b8';
+    ctx.save();
+    ctx.globalAlpha = 0.92;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.25;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (const segment of splitRowsByDay(sector.rows)) {
+      if (segment.length > 1) {
+        traceRows(segment);
+        ctx.strokeStyle = color;
+        ctx.stroke();
+      } else {
+        const row = segment[0];
+        ctx.beginPath();
+        ctx.arc(xAt(row.ts), yAt(row.close), 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  const lastIndex = validRows.length - 1;
+  const lastX = xAt(times[lastIndex]);
+  const lastY = yAt(values[lastIndex]);
+  ctx.beginPath();
+  ctx.arc(lastX, lastY, 3.5, 0, Math.PI * 2);
+  ctx.fillStyle = lineColor;
+  ctx.fill();
+
+  const maximum = Math.max(...values);
+  const minimum = Math.min(...values);
+  const maxIndex = values.indexOf(maximum);
+  const minIndex = values.indexOf(minimum);
+  const rangeHigh = Number.isFinite(payload.rangeHigh) ? payload.rangeHigh : maximum;
+  const rangeLow = Number.isFinite(payload.rangeLow) ? payload.rangeLow : minimum;
+  els.indexChartHigh.textContent = rangeHigh.toFixed(2);
+  els.indexChartLow.textContent = rangeLow.toFixed(2);
+  els.indexChartAmplitude.textContent =
+    Number.isFinite(payload.amplitude)
+      ? `${payload.amplitude.toFixed(2)}%`
+      : preClose !== null && preClose !== 0
+        ? `${(((rangeHigh - rangeLow) / preClose) * 100).toFixed(2)}%`
+        : '--';
+  els.indexChartRange.hidden = false;
+  const marker = (index, value, markerColor) => {
+    const x = xAt(times[index]);
+    const y = yAt(value);
+    ctx.beginPath();
+    ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = markerColor;
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = surfaceColor;
+    ctx.stroke();
+  };
+  marker(maxIndex, maximum, markerHighColor);
+  if (maxIndex !== minIndex || maximum !== minimum) {
+    marker(minIndex, minimum, markerLowColor);
+  }
+
+  els.indexChartStart.textContent = formatIndexTime(startTime);
+  els.indexChartEnd.textContent = formatIndexTime(endTime);
+}
+
+async function loadIndexChart(force = false) {
+  if (state.indexKey === 'top10') return;
+  const indexKey = state.indexKey;
+  const period = indexChartPeriodKey();
+  const days = state.indexMultiDay ? state.indexDays : 1;
+  const cacheKey = `${indexKey}:${period}:${days}`;
+  const cached = state.indexChartCache.get(cacheKey);
+  const ttl = period === state.data?.session ? 7000 : 60000;
+  if (cached) {
+    state.indexChartRows = cached.rows;
+    state.indexChartBounds = cached.bounds;
+    state.indexChartMeta = cached;
+    updateIndexOverview(cached);
+    drawIndexChart(cached.rows, cached.bounds, cached);
+  } else {
+    resetIndexChart('正在读取指数分时…');
+  }
+  if (cached && !force && Date.now() - cached.timestamp < ttl) return;
+
+  const requestId = ++state.indexChartRequestId;
+  state.indexChartLoading = true;
+  state.indexChartError = '';
+  state.lastIndexChartRefresh = Date.now();
+  try {
+    const response = await fetch(
+      `/api/index-kline?index=${encodeURIComponent(indexKey)}&period=${encodeURIComponent(period)}&days=${days}&fast=${force ? '0' : '1'}`,
+      { cache: 'no-store' }
+    );
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.ok) {
+      throw new Error(payload.error || `HTTP ${response.status}`);
+    }
+    if (requestId !== state.indexChartRequestId || state.indexKey !== indexKey) return;
+    const next = {
+      rows: payload.rows || [],
+      bounds: payload.bounds || null,
+      preClose: payload.previousRegularClose ?? payload.preClose ?? null,
+      price: payload.price ?? null,
+      changePct: payload.changePct ?? null,
+      changeValue: payload.changeValue ?? null,
+      source: payload.source || '指数分时',
+      openPrice: payload.openPrice ?? null,
+      averagePrice: payload.averagePrice ?? null,
+      rangeHigh: payload.rangeHigh ?? null,
+      rangeLow: payload.rangeLow ?? null,
+      amplitude: payload.amplitude ?? null,
+      advances: payload.advances ?? null,
+      declines: payload.declines ?? null,
+      unchanged: payload.unchanged ?? null,
+      constituentCount: payload.constituentCount ?? null,
+      week52High: payload.week52High ?? null,
+      week52Low: payload.week52Low ?? null,
+      estimated: Boolean(payload.estimated),
+      estimatedCoverage: payload.estimatedCoverage ?? null,
+      yearRangeSource: payload.yearRangeSource || null,
+      yearRangeUpdatedAt: payload.yearRangeUpdatedAt || null,
+      stale: Boolean(payload.stale),
+      warning: payload.warning || '',
+      aiSectorSeries: payload.aiSectorSeries || [],
+      multiDay: Boolean(payload.multiDay),
+      days: Number(payload.days) || days,
+      timestamp: Date.now()
+    };
+    state.indexChartCache.set(cacheKey, next);
+    state.indexChartRows = next.rows;
+    state.indexChartBounds = next.bounds;
+    state.indexChartMeta = next;
+    updateIndexOverview(next);
+    drawIndexChart(next.rows, next.bounds, next);
+  } catch (err) {
+    if (requestId !== state.indexChartRequestId) return;
+    state.indexChartError = err.message;
+    if (state.indexChartRows?.length) {
+      els.indexChartSource.textContent = `${
+        state.indexChartMeta?.source || '指数分时'
+      } · 更新延迟`;
+      els.indexChartMessage.hidden = true;
+    } else {
+      els.indexChartMessage.textContent = `指数分时读取失败：${err.message}`;
+      els.indexChartMessage.hidden = false;
+      els.indexChartSource.textContent = '指数分时读取失败';
+    }
+    state.lastIndexChartRefresh = Date.now() - CHART_REFRESH_MS + CHART_RETRY_MS;
+  } finally {
+    if (requestId === state.indexChartRequestId) state.indexChartLoading = false;
+  }
+}
+
+function resolveChartBounds(times) {
+  const bounds = state.modalBounds;
+  const known = times.filter((value) => value !== null);
+  if (!known.length) return [Date.now() - 1800000, Date.now()];
+  if (bounds && Number.isFinite(bounds.start) && Number.isFinite(bounds.end) && bounds.end > bounds.start) {
+    return [bounds.start, bounds.end];
+  }
+  let start = known[0];
+  let end = known[known.length - 1];
+  if (end - start < 60000) {
+    start -= 30000;
+    end += 30000;
+  }
+  return [start, end];
+}
+
+function buildModalTimeTicks(startTime, endTime, period) {
+  const minute = 60000;
+  const offsets =
+    period === 'regular'
+      ? [0, 90, 180, 270, 360, 390]
+      : period === 'pre'
+        ? [0, 60, 120, 180, 240, 300, 330]
+        : period === 'post'
+          ? [0, 60, 120, 180, 240]
+          : period === 'overnight'
+            ? [0, 120, 240, 360, 480]
+            : period === 'full'
+              ? [0, 240, 480, 810, 1200, 1440]
+              : null;
+  const duration = Math.max(0, endTime - startTime);
+  if (offsets) {
+    return offsets
+      .map((offset) => offset * minute)
+      .filter((offset) => offset <= duration)
+      .map((offset) => startTime + offset);
+  }
+  return Array.from({ length: 5 }, (_, index) =>
+    startTime + (duration * index) / 4
+  );
+}
+
+function drawMinuteChart(rows, bounds) {
+  const canvas = els.minuteChart;
+  const shell = canvas.parentElement;
+  const message = els.chartMessage;
+  const width = shell.clientWidth;
+  const height = shell.clientHeight;
+  const dpr = window.devicePixelRatio || 1;
+  const pixelWidth = Math.max(1, Math.floor(width * dpr));
+  const pixelHeight = Math.max(1, Math.floor(height * dpr));
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  if (canvas.style.width !== '100%') canvas.style.width = '100%';
+  if (canvas.style.height !== '100%') canvas.style.height = '100%';
+
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const validRows = (rows || []).filter((row) => Number.isFinite(row.close));
+  if (!validRows.length) {
+    message.textContent = '暂无分时数据';
+    message.hidden = false;
+    els.chartNote.hidden = true;
+    return;
+  }
+  message.hidden = true;
+  const values = validRows.map((row) => row.close);
+  const distinctPrices = new Set(values.map((value) => value.toFixed(4))).size;
+  els.chartNote.hidden = distinctPrices > 1;
+  if (distinctPrices <= 1) {
+    els.chartNote.textContent = '该时段成交稀少，价格暂无波动';
+  }
+
+  const times = validRows.map((row) => (Number.isFinite(row.ts) ? row.ts : null));
+  if (bounds) state.modalBounds = bounds;
+  const [startTime, endTime] = resolveChartBounds(times);
+  const span = endTime - startTime || 1;
+
+  const style = getComputedStyle(document.body);
+  const textColor = style.getPropertyValue('--muted').trim() || '#647282';
+  const surfaceColor = style.getPropertyValue('--surface').trim() || '#ffffff';
+  const borderColor = style.getPropertyValue('--border-soft').trim() || '#edf1f5';
+  const lineColor =
+    values[values.length - 1] >= values[0]
+      ? style.getPropertyValue('--up').trim() || '#07865b'
+      : style.getPropertyValue('--down').trim() || '#d0342c';
+  const markerHighColor = style.getPropertyValue('--marker-high').trim() || '#c88700';
+  const markerLowColor = style.getPropertyValue('--marker-low').trim() || '#0b9f91';
+  const vwapColor = style.getPropertyValue('--marker-high').trim() || '#e5a11d';
+  let cumulativePriceVolume = 0;
+  let cumulativeVolume = 0;
+  const vwapValues = validRows.map((row) => {
+    const high = Number.isFinite(Number(row.high)) ? Number(row.high) : row.close;
+    const low = Number.isFinite(Number(row.low)) ? Number(row.low) : row.close;
+    const volume = Number(row.volume) || 0;
+    if (volume > 0) {
+      cumulativePriceVolume += ((high + low + row.close) / 3) * volume;
+      cumulativeVolume += volume;
+    }
+    return cumulativeVolume > 0 ? cumulativePriceVolume / cumulativeVolume : null;
+  });
+  const latestVwap = [...vwapValues].reverse().find((value) => Number.isFinite(value));
+  els.modalVwap.textContent = formatPrice(latestVwap);
+  const liveStock = state.data?.stocks?.find((item) => item.symbol === state.modalStockSymbol);
+  const livePrice = liveStock?.[state.modalPeriod]?.price;
+  const liveRangeHigh = Number(liveStock?.[state.modalPeriod]?.high);
+  const liveRangeLow = Number(liveStock?.[state.modalPeriod]?.low);
+  const previousClose = Number(liveStock?.prevClose);
+  const livePeriod = isLiveModalPeriod();
+  const scaleValues = [...values, ...vwapValues.filter((value) => Number.isFinite(value))];
+  if (livePeriod && Number.isFinite(livePrice)) {
+    scaleValues.push(livePrice);
+  }
+  const min = Math.min(...scaleValues);
+  const max = Math.max(...scaleValues);
+  const firstPrice = validRows[0].close;
+  const lastPrice = validRows[validRows.length - 1].close;
+  const periodHigh = Number.isFinite(liveRangeHigh)
+    ? liveRangeHigh
+    : Math.max(
+        ...validRows.map((row) => (Number.isFinite(Number(row.high)) ? Number(row.high) : row.close))
+      );
+  const periodLow = Number.isFinite(liveRangeLow)
+    ? liveRangeLow
+    : Math.min(
+        ...validRows.map((row) => (Number.isFinite(Number(row.low)) ? Number(row.low) : row.close))
+      );
+  const endText = livePeriod ? '--' : lastPrice.toFixed(2);
+  els.summaryStart.textContent = firstPrice.toFixed(2);
+  els.summaryEnd.textContent = endText;
+  els.summaryRangeHigh.textContent = periodHigh.toFixed(2);
+  els.summaryRangeLow.textContent = periodLow.toFixed(2);
+  els.summaryStart.className = comparePriceClass(firstPrice, previousClose);
+  els.summaryEnd.className = comparePriceClass(endText, previousClose);
+  els.summaryRangeHigh.className = comparePriceClass(periodHigh, previousClose);
+  els.summaryRangeLow.className = comparePriceClass(periodLow, previousClose);
+  const rawRange = max - min || Math.abs(max) * 0.01 || 1;
+  const paddedMin = min - rawRange * 0.06;
+  const paddedMax = max + rawRange * 0.06;
+  const range = paddedMax - paddedMin || 1;
+  const padX = 54;
+  const padTop = 32;
+  const padBottom = 30;
+  const rightX = width - 12;
+  const chartWidth = rightX - padX;
+  const chartHeight = height - padTop - padBottom;
+  const xAtTime = (time) =>
+    padX + Math.min(1, Math.max(0, (time - startTime) / span)) * chartWidth;
+  const xAt = (index) => {
+    if (times[index] === null) {
+      return padX + (index / Math.max(1, validRows.length - 1)) * chartWidth;
+    }
+    const value = Math.min(endTime, Math.max(startTime, times[index]));
+    return xAtTime(value);
+  };
+  const yAt = (value) => padTop + ((paddedMax - value) / range) * chartHeight;
+
+  ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif';
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i += 1) {
+    const y = padTop + (i / 4) * chartHeight;
+    const value = paddedMax - (i / 4) * range;
+    const label = value.toFixed(2);
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif';
+    const labelWidth = ctx.measureText(label).width;
+    ctx.fillStyle = surfaceColor;
+    ctx.fillRect(2, y - 8, labelWidth + 8, 16);
+    ctx.strokeStyle = borderColor;
+    ctx.beginPath();
+    ctx.moveTo(padX, y);
+    ctx.lineTo(rightX, y);
+    ctx.stroke();
+    ctx.fillStyle = textColor;
+    ctx.fillText(label, 6, y + 4);
+  }
+
+  const timeTicks = buildModalTimeTicks(startTime, endTime, state.modalPeriod);
+  ctx.save();
+  ctx.strokeStyle = borderColor;
+  ctx.globalAlpha = 0.55;
+  ctx.lineWidth = 0.7;
+  timeTicks.forEach((timestamp) => {
+    const x = xAtTime(timestamp);
+    ctx.beginPath();
+    ctx.moveTo(x, padTop);
+    ctx.lineTo(x, height - padBottom);
+    ctx.stroke();
+  });
+  ctx.restore();
+
+  const linePoints = validRows.map((row, index) => ({
+    x: xAt(index),
+    y: yAt(row.close)
+  }));
+  const traceLine = () => traceMonotoneSeries(ctx, linePoints);
+
+  const hasLine = validRows.length > 1;
+
+  if (hasLine) {
+    traceLine();
+    ctx.save();
+    ctx.globalAlpha = 0.14;
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 4.2;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
+    traceLine();
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 1.15;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+
+  const vwapPoints = vwapValues
+    .map((value, index) => ({ value, index }))
+    .filter((point) => point.value !== null);
+  if (els.modalVwap?.parentElement) {
+    els.modalVwap.parentElement.hidden = vwapPoints.length < 2;
+  }
+  ctx.beginPath();
+  vwapPoints.forEach((point, pointIndex) => {
+    const x = xAt(point.index);
+    const y = yAt(point.value);
+    if (pointIndex === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = vwapColor;
+  ctx.lineWidth = 1.05;
+  ctx.setLineDash([4, 4]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.beginPath();
+  ctx.arc(xAt(validRows.length - 1), yAt(validRows[validRows.length - 1].close), 3.5, 0, Math.PI * 2);
+  ctx.fillStyle = lineColor;
+  ctx.fill();
+
+  const closeMaximum = Math.max(...values);
+  const closeMinimum = Math.min(...values);
+  const maxIndex = values.indexOf(closeMaximum);
+  const minIndex = values.indexOf(closeMinimum);
+  const drawMarker = (index, value, markerColor) => {
+    const x = xAt(index);
+    const y = yAt(value);
+    ctx.beginPath();
+    ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = markerColor;
+    ctx.fill();
+    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = style.getPropertyValue('--surface').trim() || '#ffffff';
+    ctx.stroke();
+  };
+  drawMarker(maxIndex, closeMaximum, markerHighColor);
+  if (maxIndex !== minIndex || closeMaximum !== closeMinimum) {
+    drawMarker(minIndex, closeMinimum, markerLowColor);
+  }
+
+  ctx.fillStyle = textColor;
+  ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif';
+  const visibleTicks =
+    width >= 620
+      ? timeTicks
+      : [timeTicks[0], timeTicks[timeTicks.length - 1]].filter(Number.isFinite);
+  visibleTicks.forEach((timestamp) => {
+    const label =
+      state.modalMarket === 'HK' ? formatHkTime(timestamp) : formatEtTime(timestamp);
+    const textWidth = ctx.measureText(label).width;
+    const textX = Math.min(
+      width - textWidth / 2 - 3,
+      Math.max(textWidth / 2 + 3, xAtTime(timestamp))
+    );
+    ctx.textAlign = 'center';
+    ctx.fillText(label, textX, height - 9);
+  });
+  ctx.textAlign = 'left';
+}
+
+function clearChartCanvas() {
+  const canvas = els.minuteChart;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function resetChartView(message) {
+  state.modalRows = null;
+  state.modalBounds = null;
+  clearChartCanvas();
+  els.chartNote.hidden = true;
+  els.modalVwap.textContent = '--';
+  if (els.modalVwap?.parentElement) els.modalVwap.parentElement.hidden = true;
+  els.summaryStart.textContent = '--';
+  els.summaryEnd.textContent = '--';
+  els.summaryRangeHigh.textContent = '--';
+  els.summaryRangeLow.textContent = '--';
+  els.summaryHigh.textContent = '--';
+  els.summaryLow.textContent = '--';
+  els.summaryStart.className = 'flat';
+  els.summaryEnd.className = 'flat';
+  els.summaryRangeHigh.className = 'flat';
+  els.summaryRangeLow.className = 'flat';
+  if (message) {
+    els.chartMessage.textContent = message;
+    els.chartMessage.hidden = false;
+  }
+}
+
+function closeStockModal() {
+  els.stockModal.hidden = true;
+  state.modalRows = null;
+  state.modalBounds = null;
+  state.modalStockSymbol = null;
+  state.modalMarket = 'US';
+  state.modalPeriodManual = false;
+}
+
+function normalizeSession(session) {
+  return ['pre', 'regular', 'post', 'overnight', 'full'].includes(session) ? session : 'full';
+}
+
+function isLiveModalPeriod(period = state.modalPeriod) {
+  return period === 'full' || period === state.data?.session;
+}
+
+function renderChartTabs() {
+  els.chartTabs.querySelectorAll('.chart-tab').forEach((button) => {
+    button.classList.toggle('active', button.dataset.period === state.modalPeriod);
+  });
+}
+
+function chartCacheKey(symbol, period) {
+  return `${symbol}:${period}`;
+}
+
+function chartCacheTtl(period) {
+  return isLiveModalPeriod(period) ? 10000 : 60000;
+}
+
+function drawActiveChart(symbol, period, rows, bounds) {
+  if (state.modalStockSymbol !== symbol || state.modalPeriod !== period) return;
+  state.modalRows = rows;
+  state.modalBounds = bounds;
+  drawMinuteChart(rows, bounds);
+}
+
+async function loadStockChart(symbol, period, options = {}) {
+  if (!symbol) return null;
+  const silent = Boolean(options.silent);
+  const key = chartCacheKey(symbol, period);
+  const active = state.modalStockSymbol === symbol && state.modalPeriod === period;
+  const cached = state.modalCache.get(key);
+  const fresh = Boolean(cached && Date.now() - cached.timestamp < chartCacheTtl(period));
+
+  if (fresh && (silent || active)) {
+    if (active) drawActiveChart(symbol, period, cached.rows, cached.bounds);
+    return cached.rows;
+  }
+  if (active && !silent) {
+    if (cached) {
+      drawActiveChart(symbol, period, cached.rows, cached.bounds);
+    } else {
+      resetChartView('正在读取分时…');
+    }
+  }
+  if (state.chartInFlight.has(key)) return state.chartInFlight.get(key);
+
+  const request = (async () => {
+    try {
+      const response = await fetch(
+        `/api/kline?index=${encodeURIComponent(state.indexKey)}&symbol=${encodeURIComponent(
+          symbol
+        )}&period=${encodeURIComponent(period)}`,
+        { cache: 'no-store' }
+      );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!data.ok) throw new Error(data.error || '读取失败');
+      const rows = data.rows || [];
+      const bounds = data.bounds || null;
+      if (rows.length) {
+        state.modalCache.set(key, { rows, bounds, timestamp: Date.now() });
+      } else {
+        state.modalCache.delete(key);
+      }
+      drawActiveChart(symbol, period, rows, bounds);
+      return rows;
+    } catch (err) {
+      if (state.modalStockSymbol === symbol && state.modalPeriod === period) {
+        els.chartMessage.textContent = `读取失败：${err.message}`;
+        els.chartMessage.hidden = false;
+      }
+      return null;
+    }
+  })();
+
+  state.chartInFlight.set(key, request);
+  try {
+    return await request;
+  } finally {
+    state.chartInFlight.delete(key);
+  }
+}
+
+async function loadStockMeta(symbol) {
+  if (!symbol) return;
+  const cached = state.metaCache.get(symbol);
+  if (cached) {
+    els.summaryHigh.textContent = cached.high?.toFixed?.(2) || '--';
+    els.summaryLow.textContent = cached.low?.toFixed?.(2) || '--';
+    return cached;
+  }
+  try {
+    const response = await fetch(`/api/meta?symbol=${encodeURIComponent(symbol)}`, {
+      cache: 'no-store'
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (!data.ok) throw new Error(data.error || '读取失败');
+    const meta = { high: data.high, low: data.low };
+    state.metaCache.set(symbol, meta);
+    if (state.modalStockSymbol === symbol) {
+      els.summaryHigh.textContent = meta.high?.toFixed?.(2) || '--';
+      els.summaryLow.textContent = meta.low?.toFixed?.(2) || '--';
+    }
+    return meta;
+  } catch {
+    if (state.modalStockSymbol === symbol) {
+      els.summaryHigh.textContent = '--';
+      els.summaryLow.textContent = '--';
+    }
+    return null;
+  }
+}
+
+async function openStockModal(symbol) {
+  const stock = state.data?.stocks?.find((item) => item.symbol === symbol);
+  if (!stock) return;
+  els.modalSymbol.textContent = stock.symbol;
+  els.modalName.textContent = stock.name;
+  els.stockModal.hidden = false;
+  state.modalStockSymbol = symbol;
+  state.modalMarket = stock.market || 'US';
+  state.modalPeriod = normalizeSession(state.data?.session);
+  state.modalPeriodManual = false;
+  renderChartTabs();
+  resetChartView('正在读取分时…');
+  updateModalHeader();
+  loadStockMeta(symbol);
+  await loadStockChart(symbol, state.modalPeriod);
+  if (state.modalStockSymbol !== symbol || els.stockModal.hidden) return;
+  const others = PERIOD_LIST.filter((period) => period !== state.modalPeriod);
+  setTimeout(() => {
+    if (state.modalStockSymbol !== symbol || els.stockModal.hidden) return;
+    others.forEach((period) => loadStockChart(symbol, period, { silent: true }));
+  }, 1200);
+}
+
+function syncModalPeriod() {
+  if (
+    !state.modalStockSymbol ||
+    els.stockModal.hidden ||
+    state.modalPeriodManual ||
+    !state.data
+  ) {
+    return;
+  }
+  const nextPeriod = normalizeSession(state.data.session);
+  if (nextPeriod === state.modalPeriod) return;
+  state.modalPeriod = nextPeriod;
+  renderChartTabs();
+  updateModalHeader();
+  loadStockChart(state.modalStockSymbol, state.modalPeriod);
+}
+
+function updateModalHeader() {
+  if (!state.modalStockSymbol || els.stockModal.hidden || !state.data) return;
+  const stock = state.data.stocks.find((item) => item.symbol === state.modalStockSymbol);
+  if (!stock) return;
+  const periodValue = stock[state.modalPeriod] || {};
+  els.modalPrice.textContent = formatPrice(periodValue.price);
+  els.modalPrice.className = `modal-price ${comparePriceClass(
+    periodValue.price,
+    stock.prevClose
+  )}`;
+  if (isLiveModalPeriod()) {
+    els.modalChange.textContent = formatPct(periodValue.changePct);
+    els.modalChange.className = `modal-change ${metricClass(periodValue.changePct)}`;
+    els.modalChangeValue.textContent = formatChangeValue(
+      Number.isFinite(periodValue.price) && Number.isFinite(stock.prevClose)
+        ? periodValue.price - stock.prevClose
+        : null
+    );
+    els.modalChangeValue.className = `modal-change-value ${metricClass(periodValue.changePct)}`;
+  } else {
+    els.modalChange.textContent = '';
+    els.modalChange.className = 'modal-change flat';
+    els.modalChangeValue.textContent = '';
+  }
+}
+
+function renderStatus() {
+  const { data } = state;
+  if (!data) return;
+  els.eyebrow.textContent = data.indexEyebrow || '--';
+  els.pageTitle.textContent = data.indexTitle || '--';
+  els.sourceName.textContent = data.source || '--';
+  els.sourceDot.className = 'source-dot';
+  if (data.futuConnected) els.sourceDot.classList.add('connected');
+  if (data.error) els.sourceDot.classList.add('error');
+
+  els.etTime.textContent = data.etTime || '--';
+  els.beijingTime.textContent = data.beijingLabel || '--';
+  const viewName =
+    state.indexKey === 'top10'
+      ? '实时总市值'
+      : state.sortKey === 'marketCap'
+        ? '总市值'
+        : PERIOD_NAMES[state.sortKey] || data.sessionLabel || '--';
+  els.sessionBadge.textContent = `查看 ${viewName}`;
+  els.sessionBadge.classList.toggle('open', Boolean(data.marketOpen));
+  els.errorText.textContent = data.error || '';
+  updateModalHeader();
+  if (
+    state.modalStockSymbol &&
+    !els.stockModal.hidden &&
+    !document.hidden &&
+    isLiveModalPeriod() &&
+    Date.now() - state.lastChartRefresh > CHART_REFRESH_MS
+  ) {
+    state.lastChartRefresh = Date.now();
+    loadStockChart(state.modalStockSymbol, state.modalPeriod, { silent: true });
+  }
+
+  const updated = data.lastUpdated ? new Date(data.lastUpdated) : null;
+  const pollSeconds = (data.session && data.session !== 'closed' ? POLL_LIVE_MS : POLL_IDLE_MS) / 1000;
+  els.updateMeta.textContent = updated
+    ? `最后更新 ${updated.toLocaleTimeString('zh-CN', { hour12: false })} · 每 ${pollSeconds} 秒自动刷新`
+    : '最后更新 --';
+}
+
+function renderIndexTabs() {
+  els.indexTabs.querySelectorAll('.index-tab').forEach((button) => {
+    button.classList.toggle('active', button.dataset.index === state.indexKey);
+  });
+}
+
+function renderIndexModeButton() {
+  els.indexModeButton.textContent = state.indexMultiDay ? '当日' : '多日线';
+  els.indexModeButton.classList.toggle('active', state.indexMultiDay);
+}
+
+function renderIndexOverviewStatus() {
+  const top10Mode = state.indexKey === 'top10';
+  els.indexOverview.hidden = top10Mode;
+  els.segments.hidden = top10Mode;
+  if (top10Mode) return;
+  els.indexChartTitle.textContent = indexDisplayName();
+  els.indexChartPeriod.textContent = state.indexMultiDay
+    ? `${state.indexDays}日线`
+    : PERIOD_NAMES[indexChartPeriodKey()] || '--';
+}
+
+function renderSegments() {
+  const top10Mode = state.indexKey === 'top10';
+  const buttons = [...els.segments.querySelectorAll('.segment')];
+  buttons.forEach((button, index) => {
+    if (state.indexMultiDay) {
+      const days = MULTI_DAY_OPTIONS[index];
+      button.textContent = `${days}日`;
+      button.dataset.days = String(days);
+      delete button.dataset.sort;
+      button.classList.toggle('active', days === state.indexDays);
+    } else {
+      const key = PERIOD_LIST[index];
+      button.textContent = PERIOD_NAMES[key];
+      button.dataset.sort = key;
+      delete button.dataset.days;
+      button.classList.toggle('active', key === state.sortKey);
+    }
+  });
+  els.table.querySelectorAll('th.sortable').forEach((th) => {
+    th.classList.toggle('locked', top10Mode && th.dataset.sort !== 'marketCap');
+    th.classList.toggle('active', th.dataset.sort === state.sortKey);
+    th.dataset.dir =
+      th.dataset.sort === 'marketCap'
+        ? state.marketCapAsc
+          ? 'asc'
+          : 'desc'
+        : state.periodAsc
+          ? 'asc'
+          : 'desc';
+  });
+}
+
+function chooseDefaultSort() {
+  if (state.indexKey === 'top10') return 'marketCap';
+  const session = state.data?.session;
+  if (session && PERIOD_KEYS.includes(session)) return session;
+  return 'full';
+}
+
+function renderAiSectorPanel() {
+  const visible = state.indexKey === 'ai';
+  els.aiSectorPanel.hidden = !visible;
+  if (!visible) return;
+  const period = state.sortKey === 'marketCap' ? 'full' : state.sortKey || 'full';
+  const overview = state.data?.aiSectors?.[period];
+  els.aiSectorPanel.replaceChildren();
+  if (!overview?.sectors?.length) {
+    const empty = document.createElement('div');
+    empty.className = 'ai-sector-empty';
+    empty.textContent = '正在读取AI板块数据…';
+    els.aiSectorPanel.appendChild(empty);
+    return;
+  }
+  const heading = document.createElement('div');
+  heading.className = 'ai-sector-heading';
+  const title = document.createElement('strong');
+  title.textContent = 'AI五大板块';
+  const note = document.createElement('span');
+  note.textContent = `${overview.liveSectorCount}/${overview.totalSectorCount} 个板块有效 · 自建等权合成 · 基点 1000`;
+  heading.append(title, note);
+  els.aiSectorPanel.appendChild(heading);
+  const grid = document.createElement('div');
+  grid.className = 'ai-sector-grid';
+  for (const sector of overview.sectors) {
+    const card = document.createElement('article');
+    card.className = 'ai-sector-card';
+    const top = document.createElement('div');
+    top.className = 'ai-sector-top';
+    const name = document.createElement('strong');
+    name.textContent = sector.name;
+    const change = document.createElement('span');
+    const available = Number.isFinite(sector.changePct);
+    change.className = available ? metricClass(sector.changePct) : 'flat';
+    change.textContent = available ? formatPct(sector.changePct) : '暂无行情';
+    top.append(name, change);
+    const level = document.createElement('div');
+    level.className = 'ai-sector-level';
+    level.textContent = available ? formatPrice(sector.level) : '--';
+    const meta = document.createElement('div');
+    meta.className = 'ai-sector-meta';
+    meta.textContent = `${sector.available}/${sector.publicCount} 只有效 · 涨 ${sector.advances} 跌 ${sector.declines}`;
+    card.append(top, level, meta);
+    const members = document.createElement('div');
+    members.className = 'ai-sector-members';
+    for (const member of sector.members || []) {
+      const chip = document.createElement('span');
+      chip.className = 'ai-sector-member';
+      const symbol = document.createElement('b');
+      symbol.textContent = member.symbol;
+      const memberChange = document.createElement('i');
+      const memberAvailable = Number.isFinite(member.changePct);
+      memberChange.className = memberAvailable ? metricClass(member.changePct) : 'flat';
+      memberChange.textContent = memberAvailable ? formatPct(member.changePct) : '--';
+      chip.title = member.name || member.symbol;
+      chip.append(symbol, memberChange);
+      members.appendChild(chip);
+    }
+    card.appendChild(members);
+    grid.appendChild(card);
+  }
+  els.aiSectorPanel.appendChild(grid);
+}
+
+function render() {
+  renderIndexTabs();
+  renderIndexModeButton();
+  renderIndexOverviewStatus();
+  renderStatus();
+  renderSegments();
+  renderTable();
+  renderAiSectorPanel();
+}
+
+async function load(force = false) {
+  if (state.loading) return;
+  state.loading = true;
+  els.refreshButton.classList.add('loading');
+  try {
+    const requestedIndex = state.indexKey;
+    const suffix = `index=${encodeURIComponent(requestedIndex)}`;
+    const url = force ? `/api/refresh?${suffix}` : `/api/data?${suffix}`;
+    const response = await fetch(url, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (state.indexKey !== requestedIndex) return;
+    state.data = data;
+    state.dataCache.set(requestedIndex, data);
+    if (state.indexKey === 'top10') {
+      state.sortKey = 'marketCap';
+      state.marketCapAsc = false;
+    } else if (!SORT_KEYS.includes(state.sortKey)) {
+      state.sortKey = state.periodSortKey || chooseDefaultSort();
+    }
+    if (PERIOD_KEYS.includes(state.sortKey)) state.periodSortKey = state.sortKey;
+    syncModalPeriod();
+    render();
+    if (
+      state.indexKey !== 'top10' &&
+      (Date.now() - state.lastIndexChartRefresh > CHART_REFRESH_MS || force)
+    ) {
+      loadIndexChart(force);
+    }
+  } catch (err) {
+    els.errorText.classList.remove('repair-ok');
+    els.errorText.textContent = `读取失败：${err.message}`;
+  } finally {
+    state.loading = false;
+    els.refreshButton.classList.remove('loading');
+  }
+}
+
+async function repairIndexChart() {
+  if (state.repairingIndex || state.indexKey === 'top10') return;
+  const indexKey = state.indexKey;
+  const period = indexChartPeriodKey();
+  state.repairingIndex = true;
+  els.repairButton.disabled = true;
+  els.repairButton.classList.add('loading');
+  els.repairButtonText.textContent = '检测中';
+  els.errorText.textContent = '';
+  try {
+    const response = await fetch(
+      `/api/index-repair?index=${encodeURIComponent(indexKey)}&period=${encodeURIComponent(period)}`,
+      { method: 'POST', cache: 'no-store' }
+    );
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.ok) {
+      throw new Error(payload.error || `HTTP ${response.status}`);
+    }
+    const cacheDays = state.indexMultiDay ? state.indexDays : 1;
+    state.indexChartCache.delete(`${indexKey}:${period}:${cacheDays}`);
+    state.indexChartRequestId += 1;
+    await load(false);
+    await loadIndexChart(true);
+    els.errorText.textContent = payload.summary || '检测修复完成';
+    els.errorText.classList.add('repair-ok');
+  } catch (err) {
+    els.errorText.classList.remove('repair-ok');
+    els.errorText.textContent = `检测修复失败：${err.message}`;
+  } finally {
+    state.repairingIndex = false;
+    els.repairButton.disabled = false;
+    els.repairButton.classList.remove('loading');
+    els.repairButtonText.textContent = '检测修复';
+  }
+}
+
+els.indexTabs.addEventListener('click', async (event) => {
+  const button = event.target.closest('.index-tab');
+  if (!button || button.dataset.index === state.indexKey) return;
+  if (PERIOD_KEYS.includes(state.sortKey)) state.periodSortKey = state.sortKey;
+  state.indexKey = button.dataset.index;
+  if (state.indexKey === 'top10') {
+    state.sortKey = 'marketCap';
+    state.marketCapAsc = false;
+    state.periodAsc = false;
+  } else {
+    state.sortKey = state.periodSortKey || null;
+    state.marketCapAsc = false;
+    state.periodAsc = false;
+  }
+  const cachedData = state.dataCache.get(state.indexKey);
+  state.data = cachedData || null;
+  if (state.data) {
+    if (state.indexKey === 'top10') {
+      state.sortKey = 'marketCap';
+    } else if (!SORT_KEYS.includes(state.sortKey)) {
+      state.sortKey = state.periodSortKey || chooseDefaultSort();
+    }
+  }
+  state.indexChartRequestId += 1;
+  if (state.indexKey !== 'top10') {
+    loadIndexChart(false);
+  } else {
+    resetIndexChart('');
+  }
+  render();
+  await load(false);
+});
+
+els.indexModeButton.addEventListener('click', () => {
+  if (state.indexKey === 'top10') return;
+  if (!state.indexMultiDay) {
+    if (PERIOD_KEYS.includes(state.sortKey)) state.periodSortKey = state.sortKey;
+    state.indexMultiDay = true;
+    state.indexDays = state.indexDays || 2;
+  } else {
+    state.indexMultiDay = false;
+    state.sortKey = state.periodSortKey || chooseDefaultSort();
+  }
+  state.indexChartCache.clear();
+  render();
+  loadIndexChart(true);
+});
+
+els.segments.addEventListener('click', (event) => {
+  if (state.indexKey === 'top10') return;
+  const button = event.target.closest('.segment');
+  if (!button) return;
+  if (state.indexMultiDay) {
+    const days = Math.min(10, Math.max(2, Number(button.dataset.days) || 2));
+    if (days === state.indexDays) return;
+    state.indexDays = days;
+    state.indexChartCache.clear();
+    render();
+    loadIndexChart(true);
+    return;
+  }
+  const previousChartPeriod = indexChartPeriodKey();
+  if (button.dataset.sort === state.sortKey && state.sortKey !== 'marketCap') {
+    state.periodAsc = !state.periodAsc;
+  } else {
+    state.sortKey = button.dataset.sort;
+    state.periodSortKey = button.dataset.sort;
+    state.marketCapAsc = false;
+    state.periodAsc = false;
+  }
+  state.animateNextRender = true;
+  render();
+  if (indexChartPeriodKey() !== previousChartPeriod) loadIndexChart();
+});
+
+els.table.addEventListener('click', (event) => {
+  if (state.indexKey === 'top10') return;
+  const th = event.target.closest('th.sortable');
+  if (!th) return;
+  const previousChartPeriod = indexChartPeriodKey();
+  if (th.dataset.sort === 'marketCap' && state.sortKey === 'marketCap') {
+    state.marketCapAsc = !state.marketCapAsc;
+  } else if (th.dataset.sort === state.sortKey && th.dataset.sort !== 'marketCap') {
+    state.periodAsc = !state.periodAsc;
+  } else {
+    state.sortKey = th.dataset.sort;
+    if (PERIOD_KEYS.includes(th.dataset.sort)) state.periodSortKey = th.dataset.sort;
+    state.marketCapAsc = false;
+    state.periodAsc = false;
+  }
+  state.animateNextRender = true;
+  render();
+  if (indexChartPeriodKey() !== previousChartPeriod) loadIndexChart();
+});
+
+els.refreshButton.addEventListener('click', () => load(true));
+els.repairButton.addEventListener('click', repairIndexChart);
+
+applyTheme(localStorage.getItem(THEME_KEY) || 'light');
+
+els.themeButton.addEventListener('click', () => {
+  applyTheme(document.body.classList.contains('dark') ? 'light' : 'dark');
+});
+
+els.tableBody.addEventListener('click', (event) => {
+  const row = event.target.closest('tr[data-symbol]');
+  if (!row) return;
+  openStockModal(row.dataset.symbol);
+});
+
+els.modalClose.addEventListener('click', closeStockModal);
+els.chartTabs.addEventListener('click', (event) => {
+  const button = event.target.closest('.chart-tab');
+  if (!button || !state.modalStockSymbol) return;
+  state.modalPeriod = button.dataset.period;
+  state.modalPeriodManual = true;
+  renderChartTabs();
+  updateModalHeader();
+  resetChartView('正在读取分时…');
+  loadStockChart(state.modalStockSymbol, state.modalPeriod);
+});
+els.stockModal.addEventListener('click', (event) => {
+  if (event.target === els.stockModal) closeStockModal();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !els.stockModal.hidden) closeStockModal();
+});
+window.addEventListener('resize', () => {
+  if (!els.stockModal.hidden && state.modalRows) {
+    drawMinuteChart(state.modalRows, state.modalBounds);
+  }
+  if (state.indexChartRows) {
+    drawIndexChart(
+      state.indexChartRows,
+      state.indexChartBounds,
+      state.indexChartMeta || {}
+    );
+  }
+});
+
+if (typeof ResizeObserver === 'function') {
+  const redrawVisibleCharts = () => {
+    if (state.indexChartRows?.length) {
+      drawIndexChart(state.indexChartRows, state.indexChartBounds, state.indexChartMeta || {});
+    }
+    if (!els.stockModal.hidden && state.modalRows?.length) {
+      drawMinuteChart(state.modalRows, state.modalBounds);
+    }
+  };
+  const observer = new ResizeObserver(redrawVisibleCharts);
+  const indexShell = document.querySelector('.index-chart-shell');
+  const modalShell = document.querySelector('.chart-shell');
+  if (indexShell) observer.observe(indexShell);
+  if (modalShell) observer.observe(modalShell);
+}
+
+let pollTimer = null;
+
+function scheduleNextPoll() {
+  if (pollTimer) clearTimeout(pollTimer);
+  const session = state.data?.session;
+  const interval = document.hidden
+    ? POLL_HIDDEN_MS
+    : session && session !== 'closed'
+      ? POLL_LIVE_MS
+      : POLL_IDLE_MS;
+  pollTimer = setTimeout(async () => {
+    await load();
+    scheduleNextPoll();
+  }, interval);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) load();
+  scheduleNextPoll();
+});
+
+load().then(scheduleNextPoll);

@@ -1,0 +1,54 @@
+.page { min-height: 100vh; padding: 28rpx 24rpx 40rpx; background: #0f1115; }
+.header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16rpx; }
+.symbol { display: block; color: #ffffff; font-size: 42rpx; font-weight: 700; }
+.name { display: block; color: #a0a4ac; font-size: 23rpx; margin-top: 4rpx; }
+.quote { text-align: right; }
+.price { display: block; color: #ffffff; font-size: 38rpx; font-weight: 700; }
+.price.positive { color: #00d26a; }
+.price.negative { color: #ff5a5f; }
+.price.flat { color: #ffffff; }
+.change-line { display: flex; justify-content: flex-end; align-items: baseline; gap: 8rpx; margin-top: 4rpx; }
+.change, .change-value { font-size: 23rpx; font-weight: 600; }
+.meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0 0 18rpx; padding: 12rpx 0 14rpx; border-top: 1rpx solid rgba(255,255,255,0.08); border-bottom: 1rpx solid rgba(255,255,255,0.08); }
+.meta-column { min-width: 0; padding: 0 12rpx; border-right: 1rpx solid rgba(255,255,255,0.08); }
+.meta-column:first-child { padding-left: 0; }
+.meta-column:last-child { padding-right: 0; border-right: 0; }
+.meta-item { min-width: 0; }
+.meta-item + .meta-item { margin-top: 10rpx; }
+.meta-label { display: block; color: #6b6f78; font-size: 17rpx; line-height: 1.2; white-space: nowrap; }
+.meta-value { display: block; overflow: hidden; color: #d7dce5; font-size: 22rpx; font-weight: 600; line-height: 1.25; margin-top: 3rpx; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.meta-value.positive { color: #00d26a; }
+.meta-value.negative { color: #ff5a5f; }
+.meta-value.flat { color: #d7dce5; }
+.meta-value.market-cap { color: #ffca68; }
+.tabs { display: flex; gap: 10rpx; margin-bottom: 16rpx; }
+.tab { flex: 1; height: 62rpx; line-height: 62rpx; text-align: center; border: 1rpx solid #2a2d35; border-radius: 10rpx; background: rgba(26, 29, 36, 0.72); color: #a0a4ac; font-size: 22rpx; backdrop-filter: blur(18rpx) saturate(1.3); -webkit-backdrop-filter: blur(18rpx) saturate(1.3); }
+.tab.active { background: #1dbb82; border-color: #37dfa0; color: #ffffff; }
+.error { display: block; color: #f53f3f; font-size: 21rpx; margin-bottom: 10rpx; }
+.chart-wrap { position: relative; height: 680rpx; border: 1rpx solid #2a2d35; border-radius: 12rpx; overflow: hidden; background: rgba(26, 29, 36, 0.86); box-shadow: inset 0 1rpx 0 rgba(255,255,255,0.08), 0 14rpx 32rpx rgba(0,0,0,0.14); backdrop-filter: blur(24rpx) saturate(1.3); -webkit-backdrop-filter: blur(24rpx) saturate(1.3); }
+.chart { width: 100%; height: 100%; padding-bottom: 22rpx; box-sizing: border-box; }
+.chart-legend { position: absolute; z-index: 4; top: 14rpx; left: 18rpx; right: 18rpx; display: flex; align-items: center; justify-content: space-between; gap: 18rpx; color: #8d96a4; font-size: 18rpx; pointer-events: none; }
+.legend-main { display: flex; align-items: center; gap: 14rpx; }
+.vwap-label { color: #ff9f0a; }
+.chart-state { position: absolute; z-index: 5; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; color: #6b6f78; font-size: 22rpx; }
+
+.page.theme-light { background: #f4f6f8; }
+.theme-light .symbol { color: #17202a; }
+.theme-light .name { color: #647282; }
+.theme-light .price { color: #17202a; }
+.theme-light .price.positive { color: #008f45; }
+.theme-light .price.negative { color: #d9363e; }
+.theme-light .price.flat { color: #17202a; }
+.theme-light .meta { border-color: rgba(46,64,80,0.12); }
+.theme-light .meta-column { border-color: rgba(46,64,80,0.12); }
+.theme-light .meta-label { color: #647282; }
+.theme-light .meta-value { color: #263341; }
+.theme-light .meta-value.positive { color: #008f45; }
+.theme-light .meta-value.negative { color: #d9363e; }
+.theme-light .meta-value.flat { color: #263341; }
+.theme-light .meta-value.market-cap { color: #b97512; }
+.theme-light .tab { color: #526070; border-color: #d6dde4; background: rgba(255, 255, 255, 0.72); box-shadow: inset 0 1rpx 0 rgba(255,255,255,0.95); }
+.theme-light .tab.active { color: #ffffff; background: #1dbb82; border-color: #37dfa0; }
+.theme-light .chart-wrap { border-color: #d6dde4; background: rgba(255, 255, 255, 0.84); box-shadow: inset 0 1rpx 0 rgba(255,255,255,0.98), 0 14rpx 32rpx rgba(30,52,68,0.08); }
+.theme-light .chart-legend { color: #647282; }
+.theme-light .chart-state { color: #647282; }

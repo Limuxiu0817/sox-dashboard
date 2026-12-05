@@ -1,0 +1,29 @@
+# systemd unit —— Futu OpenD 守护进程
+# 放置路径：/etc/systemd/system/futu-opend.service
+# 启用：
+#   cp deploy/futu-opend.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now futu-opend
+
+[Unit]
+Description=Futu OpenD Market Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/futu-opend
+# -login_by_remember=1 首次登录（交互式）之后自动生效
+# -no_monitor=1 关掉 OpenD 自带的二次守护，让 systemd 来管它（否则 systemd 误判进程状态）
+# FutuOpenD.xml 在同目录，不用 -cfg_file
+ExecStart=/opt/futu-opend/FutuOpenD -login_by_remember=1 -lang=chs -no_monitor=1
+Restart=on-failure
+RestartSec=5
+User=root
+LimitNOFILE=8192
+
+# 首次交互式登录（手动执行 ./FutuOpenD）完了就可以删掉这行：
+# ExecStart=/opt/futu-opend/FutuOpenD -lang=chs -no_monitor=1
+
+[Install]
+WantedBy=multi-user.target

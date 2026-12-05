@@ -1,0 +1,81 @@
+<view class="page {{themeClass}}">
+  <view class="header">
+    <view>
+      <text class="symbol">{{symbol}}</text>
+      <text class="name">{{name}}</text>
+    </view>
+    <view class="quote">
+      <text class="price {{priceColor}}">{{displayPrice}}</text>
+      <view class="change-line">
+        <text class="change {{color}}">{{displayChange}}</text>
+        <text class="change-value {{color}}">{{displayChangeValue}}</text>
+      </view>
+    </view>
+  </view>
+
+  <view class="meta">
+    <view class="meta-column">
+      <view class="meta-item">
+        <text class="meta-label">时段开始</text>
+        <text class="meta-value {{startPriceColor}}">{{startPrice}}</text>
+      </view>
+      <view class="meta-item">
+        <text class="meta-label">时段结束</text>
+        <text class="meta-value {{endPriceColor}}">{{endPrice}}</text>
+      </view>
+    </view>
+    <view class="meta-column">
+      <view class="meta-item">
+        <text class="meta-label">最高</text>
+        <text class="meta-value {{periodHighColor}}">{{periodHighValue}}</text>
+      </view>
+      <view class="meta-item">
+        <text class="meta-label">最低</text>
+        <text class="meta-value {{periodLowColor}}">{{periodLowValue}}</text>
+      </view>
+    </view>
+    <view class="meta-column">
+      <view class="meta-item">
+        <text class="meta-label">历史最高</text>
+        <text class="meta-value">{{high}}</text>
+      </view>
+      <view class="meta-item">
+        <text class="meta-label">历史最低</text>
+        <text class="meta-value">{{low}}</text>
+      </view>
+    </view>
+    <view class="meta-column">
+      <view class="meta-item">
+        <text class="meta-label">昨收</text>
+        <text class="meta-value">{{prevClose}}</text>
+      </view>
+      <view class="meta-item">
+        <text class="meta-label">市值</text>
+        <text class="meta-value market-cap">{{marketCap}}</text>
+      </view>
+    </view>
+  </view>
+
+  <view class="tabs">
+    <view
+      wx:for="{{periods}}"
+      wx:key="key"
+      class="tab {{period === item.key ? 'active' : ''}}"
+      data-key="{{item.key}}"
+      bindtap="changePeriod"
+    >{{item.label}}</view>
+  </view>
+
+  <text wx:if="{{error}}" class="error">{{error}}</text>
+  <view class="chart-wrap">
+    <view class="chart-legend">
+      <view class="legend-main">
+        <text>分时</text>
+        <text class="vwap-label">VWAP {{vwap}}</text>
+      </view>
+    </view>
+    <canvas type="2d" id="detailChart" class="chart"></canvas>
+    <text wx:if="{{loading}}" class="chart-state">读取中…</text>
+    <text wx:elif="{{!rows.length}}" class="chart-state">暂无分钟数据</text>
+  </view>
+</view>
