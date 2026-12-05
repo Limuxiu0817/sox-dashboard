@@ -14,6 +14,22 @@ function getGlobalData() {
   return instance.globalData;
 }
 
+function shortRequestError(errMsg, fallback = '行情读取失败，请稍后重试') {
+  const raw = String(errMsg || '').trim();
+  if (!raw) return fallback;
+  if (
+    /FUNCTIONS_TIME_LIMIT|cloud\.callFunction|errCode|timeout|timed out|超时/i.test(
+      raw
+    )
+  ) {
+    return '指数分时读取超时，请稍后重试';
+  }
+  if (raw.length <= 48 && !/[{}\[\]\r\n]/.test(raw) && !/\b(?:Error|fail)\b/i.test(raw)) {
+    return raw;
+  }
+  return fallback;
+}
+
 const PERIOD_TABS = [
   { key: 'pre', label: '盘前' },
   { key: 'regular', label: '盘中' },
@@ -512,7 +528,10 @@ function createMarketPage(indexKey) {
           success: (res) => {
             const data = res.data || {};
             if (data.ok === false && data.error) {
-              this.setData({ error: data.error, loading: false });
+              this.setData({
+                error: shortRequestError(data.error),
+                loading: false
+              });
               resolve();
               return;
             }
@@ -572,7 +591,7 @@ function createMarketPage(indexKey) {
                   : null,
                 stockCount: this.rawStocks.length,
                 stocks: this.sortStocks(presentedStocks, presentationPeriod),
-                error: data.error || '',
+                error: data.error ? shortRequestError(data.error) : '',
                 loading: false
               },
               () => {
@@ -590,7 +609,10 @@ function createMarketPage(indexKey) {
             resolve();
           },
           fail: (err) => {
-            this.setData({ error: err.errMsg || '请求失败', loading: false });
+            this.setData({
+              error: shortRequestError(err && err.errMsg),
+              loading: false
+            });
             resolve();
           }
         });
@@ -1139,9 +1161,7 @@ function createMarketPage(indexKey) {
           e.currentTarget.dataset.symbol
         )}&index=${this.data.indexKey}`
       });
-    },
-
-    noop() {}
+    }
   };
 }
 
