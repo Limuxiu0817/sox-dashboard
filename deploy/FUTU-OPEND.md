@@ -242,7 +242,7 @@ systemctl daemon-reload && systemctl enable --now futu-opend-rs
 6. cd /opt/sox-dashboard && pm2 start deploy/ecosystem.config.js && pm2 save
 7. pm2 logs sox-dashboard               # 观察是否 "SOX/NDX 看板已启动"
 8. nginx + certbot（原 deploy/init.sh 步骤）
-9. 小程序侧 USE_MOCK=false + API_BASE=https://你的域名
+9. 小程序接口地址在 wechat-miniprogram/config.js 的 productionApiBase，设为 https://你的域名
 10. 微信开发者后台 → request 合法域名 加 https://你的域名
 ```
 

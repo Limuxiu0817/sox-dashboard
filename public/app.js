@@ -22,6 +22,7 @@ const POLL_IDLE_MS = 10000;
 const POLL_HIDDEN_MS = 15000;
 const CHART_REFRESH_MS = 5000;
 const CHART_RETRY_MS = 3000;
+const INDEX_CHART_FAILURE_LIMIT = 3;
 
 const state = {
   data: null,
@@ -50,7 +51,9 @@ const state = {
   indexChartCache: new Map(),
   indexChartRequestId: 0,
   indexChartLoading: false,
-  indexChartError: '',
+  indexChartFailureKey: '',
+  indexChartFailureCount: 0,
+  indexChartFailureText: '',
   repairingIndex: false,
   lastIndexChartRefresh: 0,
   rowMap: new Map(),
@@ -498,7 +501,6 @@ function resetIndexChart(message) {
   state.indexChartRows = null;
   state.indexChartBounds = null;
   state.indexChartMeta = null;
-  state.indexChartError = '';
   els.indexChartPrice.textContent = '--';
   els.indexChartChange.textContent = '--';
   els.indexChartChangeValue.textContent = '--';
@@ -896,12 +898,27 @@ function drawIndexChart(rows, bounds, payload = {}) {
   els.indexChartEnd.textContent = formatIndexTime(endTime);
 }
 
+function clearIndexChartFailure() {
+  if (
+    state.indexChartFailureText &&
+    els.errorText.textContent === state.indexChartFailureText
+  ) {
+    els.errorText.textContent = state.data?.error || '';
+  }
+  state.indexChartFailureText = '';
+  state.indexChartFailureCount = 0;
+}
+
 async function loadIndexChart(force = false) {
   if (state.indexKey === 'top10') return;
   const indexKey = state.indexKey;
   const period = indexChartPeriodKey();
   const days = state.indexMultiDay ? state.indexDays : 1;
   const cacheKey = `${indexKey}:${period}:${days}`;
+  if (state.indexChartFailureKey !== cacheKey) {
+    clearIndexChartFailure();
+    state.indexChartFailureKey = cacheKey;
+  }
   const cached = state.indexChartCache.get(cacheKey);
   const ttl =
     cached?.partial || chartSeriesStartsLate(cached?.rows, cached?.bounds)
@@ -915,14 +932,13 @@ async function loadIndexChart(force = false) {
     state.indexChartMeta = cached;
     updateIndexOverview(cached);
     drawIndexChart(cached.rows, cached.bounds, cached);
-  } else {
+  } else if (!state.indexChartFailureText) {
     resetIndexChart('正在读取指数分时…');
   }
   if (cached && !force && Date.now() - cached.timestamp < ttl) return;
 
   const requestId = ++state.indexChartRequestId;
   state.indexChartLoading = true;
-  state.indexChartError = '';
   state.lastIndexChartRefresh = Date.now();
   try {
     const response = await fetch(
@@ -934,6 +950,7 @@ async function loadIndexChart(force = false) {
       throw new Error(payload.error || `HTTP ${response.status}`);
     }
     if (requestId !== state.indexChartRequestId || state.indexKey !== indexKey) return;
+    clearIndexChartFailure();
     const previous = state.indexChartCache.get(cacheKey);
     const incomingRows = payload.rows || [];
     let bounds = payload.bounds || previous?.bounds || null;
@@ -1005,7 +1022,6 @@ async function loadIndexChart(force = false) {
     drawIndexChart(next.rows, next.bounds, next);
   } catch (err) {
     if (requestId !== state.indexChartRequestId) return;
-    state.indexChartError = '';
     if (state.indexChartRows?.length) {
       els.indexChartSource.textContent = `${
         state.indexChartMeta?.source || '指数分时'
@@ -1016,12 +1032,24 @@ async function loadIndexChart(force = false) {
         cached.partial = true;
         cached.timestamp = Date.now();
       }
-    } else {
+      state.lastIndexChartRefresh = Date.now() - CHART_REFRESH_MS + CHART_RETRY_MS;
+      return;
+    }
+    state.indexChartFailureCount += 1;
+    if (state.indexChartFailureCount < INDEX_CHART_FAILURE_LIMIT) {
       els.indexChartMessage.textContent = '正在读取指数分时…';
       els.indexChartMessage.hidden = false;
       els.indexChartSource.textContent = '正在读取指数分时';
+      state.lastIndexChartRefresh = Date.now() - CHART_REFRESH_MS + CHART_RETRY_MS;
+      return;
     }
-    state.lastIndexChartRefresh = Date.now() - CHART_REFRESH_MS + CHART_RETRY_MS;
+    const message = `指数分时读取失败：${err.message}`;
+    state.indexChartFailureText = message;
+    els.errorText.classList.remove('repair-ok');
+    els.errorText.textContent = message;
+    els.indexChartMessage.textContent = message;
+    els.indexChartMessage.hidden = false;
+    els.indexChartSource.textContent = '指数分时读取失败';
   } finally {
     if (requestId === state.indexChartRequestId) state.indexChartLoading = false;
   }
@@ -1554,7 +1582,8 @@ function renderStatus() {
         : PERIOD_NAMES[state.sortKey] || data.sessionLabel || '--';
   els.sessionBadge.textContent = `查看 ${viewName}`;
   els.sessionBadge.classList.toggle('open', Boolean(data.marketOpen));
-  els.errorText.textContent = data.error || '';
+  els.errorText.textContent = data.error || state.indexChartFailureText || '';
+  if (state.indexChartFailureText && !data.error) els.errorText.classList.remove('repair-ok');
   updateModalHeader();
   if (
     state.modalStockSymbol &&

@@ -1,6 +1,9 @@
 process.env.SOX_SKIP_LISTEN = '1';
 
 const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const server = require('../server');
 
 function row(ts, close, extra = {}) {
@@ -164,6 +167,19 @@ function testClosedDayReplaysLastSession() {
   }
 }
 
+function testAssetCacheBustMatchesFiles() {
+  const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  for (const file of ['styles.css', 'app.js', 'zero-point-wave-avatar.png']) {
+    const version = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.join(__dirname, '../public', file)))
+      .digest('hex')
+      .slice(0, 12);
+    assert.ok(html.includes(`/${file}?v=${version}`), `${file} cache key`);
+  }
+}
+
+testAssetCacheBustMatchesFiles();
 testClosedDayReplaysLastSession();
 testMergeKeepsEarlierPath();
 testSeriesStartsLateIgnoresBaseline();
