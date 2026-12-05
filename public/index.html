@@ -6,10 +6,11 @@
     <meta name="theme-color" content="#0c1016" />
     <title>零点波动 · 个人数据轨迹观察</title>
     <link rel="icon" type="image/png" href="/zero-point-wave-avatar.png?v=3ffe26eb0ede" />
-    <link rel="stylesheet" href="/styles.css?v=6c0dbf564ea9" />
+    <link rel="stylesheet" href="/styles.css?v=6d41f30ebb1d" />
   </head>
   <body class="dark">
-    <div class="shell">
+    <div class="sheet">
+      <div class="sheet-top">
       <header class="mast">
         <div class="brand">
           <img
@@ -70,26 +71,28 @@
         <button class="index-tab" data-index="top10" type="button">美股市值前十五</button>
         <button class="index-tab" data-index="ai" type="button">AI主线</button>
       </nav>
+      </div>
 
       <main class="content">
         <section class="index-overview" aria-label="指数分时走势">
-          <div class="stage-hero">
-            <div class="stage-copy">
+          <div class="quote-band">
+            <div class="quote-copy">
               <h1 class="view-title" id="viewTitle">SOX · 全天</h1>
               <span class="visually-hidden" id="indexChartPeriod" aria-hidden="true">全天</span>
               <p class="index-name" id="indexChartTitle">指数走势</p>
               <p class="index-source" id="indexChartSource">正在读取指数分时</p>
-              <div class="hero-quote">
-                <strong id="indexChartPrice">--</strong>
-                <div class="index-overview-change">
-                  <span id="indexChartChange" class="flat">--</span>
-                  <span id="indexChartChangeValue" class="flat">--</span>
-                </div>
-              </div>
-              <p class="index-market-notice" id="indexMarketNotice" hidden></p>
             </div>
+            <div class="hero-quote">
+              <strong id="indexChartPrice">--</strong>
+              <div class="index-overview-change">
+                <span id="indexChartChange" class="flat">--</span>
+                <span id="indexChartChangeValue" class="flat">--</span>
+              </div>
+            </div>
+            <p class="index-market-notice" id="indexMarketNotice" hidden></p>
+          </div>
 
-            <div class="index-chart-column">
+          <div class="index-chart-column">
               <div class="index-chart-shell">
                 <canvas id="indexChart"></canvas>
                 <div class="index-chart-message" id="indexChartMessage">正在读取指数分时…</div>
