@@ -78,6 +78,7 @@ const els = {
   repairButton: document.getElementById('repairButton'),
   repairButtonText: document.getElementById('repairButtonText'),
   sessionControl: document.getElementById('sessionControl'),
+  dayControl: document.getElementById('dayControl'),
   themeButton: document.getElementById('themeButton'),
   stockModal: document.getElementById('stockModal'),
   modalClose: document.getElementById('modalClose'),
@@ -1646,7 +1647,7 @@ function renderStatus() {
   const { data } = state;
   if (!data) return;
   els.eyebrow.textContent = data.indexEyebrow || '--';
-  els.pageTitle.textContent = data.indexTitle || '--';
+  if (els.pageTitle) els.pageTitle.textContent = data.indexTitle || '--';
   els.sourceName.textContent = data.source || '--';
   els.sourceDot.className = 'source-dot';
   if (data.futuConnected) els.sourceDot.classList.add('connected');
@@ -1699,6 +1700,7 @@ function renderIndexOverviewStatus() {
   els.indexOverview.hidden = top10Mode;
   els.segments.hidden = hideSessions;
   if (els.sessionControl) els.sessionControl.hidden = hideSessions;
+  if (els.dayControl) els.dayControl.hidden = top10Mode;
   document.body.classList.toggle('page-top10', top10Mode);
   document.body.classList.toggle('multi-day', state.indexMultiDay && !top10Mode);
   syncViewTitle();
