@@ -1688,11 +1688,14 @@ async function repairIndexChart() {
     if (!response.ok || !payload.ok) {
       throw new Error(payload.error || `HTTP ${response.status}`);
     }
-    const cacheDays = state.indexMultiDay ? state.indexDays : 1;
-    state.indexChartCache.delete(`${indexKey}:${period}:${cacheDays}`);
+    for (const key of [...state.indexChartCache.keys()]) {
+      if (key.startsWith(`${indexKey}:`)) state.indexChartCache.delete(key);
+    }
+    state.dataCache.delete(indexKey);
+    state.indexChartRows = null;
+    state.indexChartMeta = null;
     state.indexChartRequestId += 1;
-    await load(false);
-    await loadIndexChart(true);
+    await Promise.all([load(false), loadIndexChart(true)]);
     els.errorText.textContent = payload.summary || '检测修复完成';
     els.errorText.classList.add('repair-ok');
   } catch (err) {

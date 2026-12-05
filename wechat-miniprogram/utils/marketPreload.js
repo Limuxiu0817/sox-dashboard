@@ -83,6 +83,14 @@ function getCachedIndexChart(indexKey, period, days = 1) {
   return getState().indexCharts[indexChartKey(indexKey, period, days)] || null;
 }
 
+function invalidateSharedIndexCharts(indexKey) {
+  const state = getState();
+  const prefix = `${indexKey}:`;
+  for (const key of Object.keys(state.indexCharts)) {
+    if (key.startsWith(prefix)) delete state.indexCharts[key];
+  }
+}
+
 function getCachedKline(symbol, period) {
   return getState().klines[klineKey(symbol, period)] || null;
 }
@@ -254,6 +262,7 @@ module.exports = {
   fetchSharedIndexChart,
   fetchSharedKline,
   getCachedIndexChart,
+  invalidateSharedIndexCharts,
   getCachedKline,
   getCachedMarketData,
   getCachedStockSnapshot,
