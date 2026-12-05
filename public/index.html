@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#0a1118" />
     <title>零点波动 · 个人数据轨迹观察</title>
     <link rel="icon" type="image/png" href="/zero-point-wave-avatar.png?v=3ffe26eb0ede" />
-    <link rel="stylesheet" href="/styles.css?v=348220fa7109" />
+    <link rel="stylesheet" href="/styles.css?v=959b5b0460ca" />
   </head>
   <body class="dark">
     <header class="topbar">
@@ -15,19 +15,12 @@
         <div class="brand-tag">个人数据轨迹观察</div>
         <span id="eyebrow" hidden>零点波动</span>
       </div>
-      <div class="topbar-right">
-        <nav class="index-tabs" id="indexTabs" aria-label="市场">
-          <button class="index-tab active" data-index="sox" type="button">半导体 SOX</button>
-          <button class="index-tab" data-index="ndx" type="button">纳斯达克100 NDX</button>
-          <button class="index-tab" data-index="top10" type="button">美股市值前十五</button>
-          <button class="index-tab" data-index="ai" type="button">AI主线</button>
-        </nav>
       <div class="market-meta">
-        <div class="clock-line">
-          <span>美东 <strong id="etTime">--</strong></span>
-          <span>北京 <strong id="beijingTime">--</strong></span>
-        </div>
         <div class="header-tools">
+          <div class="clock-line">
+            <span>美东 <strong id="etTime">--</strong></span>
+            <span>北京 <strong id="beijingTime">--</strong></span>
+          </div>
           <span class="source-line">
             <span class="source-dot" id="sourceDot"></span>
             <span id="sourceName">读取中</span>
@@ -51,10 +44,9 @@
           </button>
         </div>
       </div>
-      </div>
     </header>
 
-    <section class="toolbar" aria-label="时段与跨度">
+    <section class="toolbar" aria-label="时段与市场">
       <div class="toolbar-left">
         <div class="control-block" id="sessionControl">
           <div class="segments" id="segments" role="group" aria-label="时段">
@@ -75,6 +67,12 @@
           </div>
         </div>
       </div>
+      <nav class="index-tabs" id="indexTabs" aria-label="市场">
+        <button class="index-tab active" data-index="sox" type="button">半导体 SOX</button>
+        <button class="index-tab" data-index="ndx" type="button">纳斯达克100 NDX</button>
+        <button class="index-tab" data-index="top10" type="button">美股市值前十五</button>
+        <button class="index-tab" data-index="ai" type="button">AI主线</button>
+      </nav>
     </section>
 
     <main class="content">
