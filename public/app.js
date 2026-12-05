@@ -31,7 +31,7 @@ const state = {
   periodAsc: false,
   indexKey: 'sox',
   indexMultiDay: false,
-  indexDays: 2,
+  indexDays: 3,
   loading: false,
   dataCache: new Map(),
   modalRows: null,
@@ -79,6 +79,7 @@ const els = {
   repairButtonText: document.getElementById('repairButtonText'),
   sessionControl: document.getElementById('sessionControl'),
   dayControl: document.getElementById('dayControl'),
+  indexModeButton: document.getElementById('indexModeButton'),
   themeButton: document.getElementById('themeButton'),
   stockModal: document.getElementById('stockModal'),
   modalClose: document.getElementById('modalClose'),
@@ -1688,10 +1689,16 @@ function renderDayTabs() {
   if (!els.dayTabs) return;
   els.dayTabs.querySelectorAll('.day-tab').forEach((button) => {
     const days = Number(button.dataset.days);
-    const active = days <= 1 ? !state.indexMultiDay : state.indexMultiDay && days === state.indexDays;
+    const active = state.indexMultiDay && days === state.indexDays;
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
+}
+
+function renderIndexModeButton() {
+  if (!els.indexModeButton) return;
+  els.indexModeButton.classList.toggle('active', state.indexMultiDay);
+  els.indexModeButton.setAttribute('aria-pressed', state.indexMultiDay ? 'true' : 'false');
 }
 
 function renderIndexOverviewStatus() {
@@ -1700,7 +1707,8 @@ function renderIndexOverviewStatus() {
   els.indexOverview.hidden = top10Mode;
   els.segments.hidden = hideSessions;
   if (els.sessionControl) els.sessionControl.hidden = hideSessions;
-  if (els.dayControl) els.dayControl.hidden = top10Mode;
+  if (els.dayControl) els.dayControl.hidden = top10Mode || !state.indexMultiDay;
+  renderIndexModeButton();
   document.body.classList.toggle('page-top10', top10Mode);
   document.body.classList.toggle('multi-day', state.indexMultiDay && !top10Mode);
   syncViewTitle();
@@ -1801,6 +1809,7 @@ function renderAiSectorPanel() {
 function render() {
   renderIndexTabs();
   renderDayTabs();
+  renderIndexModeButton();
   renderIndexOverviewStatus();
   renderStatus();
   renderSegments();
@@ -1924,6 +1933,10 @@ function selectDaySpan(days) {
   if (nextDays <= 1) {
     if (!state.indexMultiDay) return;
     state.indexMultiDay = false;
+    state.sortKey =
+      state.periodSortKey && PERIOD_KEYS.includes(state.periodSortKey)
+        ? state.periodSortKey
+        : chooseDefaultSort();
     state.indexChartCache.clear();
     state.animateNextRender = true;
     render();
@@ -1932,9 +1945,9 @@ function selectDaySpan(days) {
   }
   if (state.indexMultiDay && nextDays === state.indexDays) return;
   if (!state.indexMultiDay) {
+    if (PERIOD_KEYS.includes(state.sortKey)) state.periodSortKey = state.sortKey;
     state.indexMultiDay = true;
     state.sortKey = 'full';
-    state.periodSortKey = 'full';
     state.periodAsc = false;
     state.marketCapAsc = false;
   }
@@ -1944,6 +1957,17 @@ function selectDaySpan(days) {
   render();
   loadIndexChart(true);
 }
+
+function toggleMultiDay() {
+  if (state.indexKey === 'top10') return;
+  if (state.indexMultiDay) {
+    selectDaySpan(1);
+    return;
+  }
+  selectDaySpan(state.indexDays >= 2 ? state.indexDays : 3);
+}
+
+els.indexModeButton.addEventListener('click', toggleMultiDay);
 
 els.dayTabs.addEventListener('click', (event) => {
   const button = event.target.closest('.day-tab');

@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#0a1118" />
     <title>零点波动 · 个人数据轨迹观察</title>
     <link rel="icon" type="image/png" href="/zero-point-wave-avatar.png?v=3ffe26eb0ede" />
-    <link rel="stylesheet" href="/styles.css?v=6597690b7252" />
+    <link rel="stylesheet" href="/styles.css?v=2ac8e2761353" />
   </head>
   <body class="dark">
     <header class="topbar">
@@ -61,9 +61,8 @@
             <button class="segment" data-sort="full" type="button">全天</button>
           </div>
         </div>
-        <div class="control-block" id="dayControl">
+        <div class="control-block" id="dayControl" hidden>
           <div class="segments day-tabs" id="dayTabs" role="group" aria-label="跨度">
-            <button class="day-tab active" data-days="1" type="button" aria-pressed="true">当日</button>
             <button class="day-tab" data-days="2" type="button" aria-pressed="false">2日</button>
             <button class="day-tab" data-days="3" type="button" aria-pressed="false">3日</button>
             <button class="day-tab" data-days="4" type="button" aria-pressed="false">4日</button>
@@ -91,6 +90,7 @@
           </div>
 
           <aside class="index-data-panel" aria-label="指数行情数据">
+            <button class="index-mode-button" id="indexModeButton" type="button" aria-pressed="false">多日线</button>
             <div class="index-overview-title">
               <div class="index-kicker" id="viewTitle">SOX · 全天</div>
               <span id="indexChartPeriod" hidden>全天</span>
@@ -204,6 +204,6 @@
       </p>
     </footer>
 
-    <script src="/app.js?v=03605d7eeb4f"></script>
+    <script src="/app.js?v=b72fd572fa1e"></script>
   </body>
 </html>
