@@ -11,10 +11,10 @@
 
 ## 当前状态
 
-- 小程序品牌名称为 `零点波动`，包含 `半导体 SOX`、`纳指100`、`美股市值前十五` 三个页面。
-- 微信开发者工具内使用 `http://127.0.0.1:8787`。
-- 手机体验版必须使用公网 `https://` 域名，不能直接请求电脑或服务器的 IP。
-- 服务器地址统一在 `wechat-miniprogram/config.js` 配置。
+- 小程序品牌名称为 `零点波动`，底部有四个 Tab：SOX、NDX、美股市值前十五、AI主线。
+- 四个 Tab 页分别是 `pages/index`（SOX）、`pages/ndx`（NDX）、`pages/top10`（美股市值前十五）、`pages/ai`（AI主线）。个股详情 `pages/detail` 不是 Tab。
+- 开发者工具和手机使用的接口根地址都写在 `wechat-miniprogram/config.js`：`localApiBase` 给开发者工具，`productionApiBase` 给体验版和正式版。改地址只改这个文件。
+- 手机体验版必须使用公网 `https://` 域名，不能直接请求电脑或服务器的 IP。微信公众平台里的 request 合法域名以 `productionApiBase` 为准。
 
 ## 必须准备的资源
 
@@ -47,30 +47,28 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 ## 部署后端
 
-先把域名 A 记录解析到服务器公网 IP，再在项目根目录执行：
+先把域名 A 记录解析到服务器公网 IP，再在项目根目录执行 `deploy/deploy.ps1`。脚本会询问服务器公网 IP、SSH 用户，以及已经解析到该服务器的域名。也可以直接传参：
 
 ```powershell
-.\deploy\deploy.ps1 -ServerIP "服务器公网IP" -Domain "api.example.com" -SSHUser root
+.\deploy\deploy.ps1 -ServerIP "服务器公网IP" -Domain "已解析到该服务器的域名" -SSHUser root
 ```
 
 部署脚本会安装 Node.js、Python、Nginx、Certbot、Futu OpenD，并启动后端。Futu OpenD 首次登录需要在服务器终端中扫码，脚本会停在对应步骤等待。
 
+小程序实际请求的接口根地址以 `wechat-miniprogram/config.js` 为准，不在本文重复。
+
 ## 小程序配置
 
-后端 HTTPS 可用后，修改 `wechat-miniprogram/config.js`：
+后端 HTTPS 可用后，只在 `wechat-miniprogram/config.js` 里填写接口根地址：
 
-```js
-module.exports = {
-  localApiBase: 'http://127.0.0.1:8787',
-  productionApiBase: 'https://api.example.com'
-};
-```
+- `localApiBase`：微信开发者工具
+- `productionApiBase`：手机体验版和正式版
 
 然后在微信公众平台：
 
 1. 进入 `开发管理`。
 2. 打开 `开发设置`。
-3. 在 `服务器域名` 的 `request 合法域名` 中添加 `https://api.example.com`。
+3. 在 `服务器域名` 的 `request 合法域名` 中添加 `wechat-miniprogram/config.js` 里 `productionApiBase` 对应的 `https://` 域名。
 4. 在微信开发者工具中重新编译。
 5. 上传代码，提交体验版，并把你的微信号添加为体验成员。
 

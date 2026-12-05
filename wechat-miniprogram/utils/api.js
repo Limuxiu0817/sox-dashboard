@@ -23,6 +23,15 @@ function useFastIndexPath(path) {
   return `${path}${query ? '&' : '?'}fast=1`;
 }
 
+function isMultiDayIndexKline(url) {
+  const [pathname, query = ''] = normalizePath(url).split('?');
+  if (pathname !== '/api/index-kline') return false;
+  const match = query.match(/(?:^|&)days=([^&]*)/);
+  if (!match) return false;
+  const days = Number(decodeURIComponent(match[1]));
+  return Number.isFinite(days) && days > 1;
+}
+
 function requestThroughCloud(options) {
   const task = {
     aborted: false,
@@ -97,6 +106,9 @@ function requestDirectThenCloud(options) {
 }
 
 function request(options) {
+  if (isMultiDayIndexKline(options.url)) {
+    return wx.request(options);
+  }
   if (getGlobalData().useCloudProxy && wx.cloud) {
     if (getGlobalData().preferDirectRequest) {
       return requestDirectThenCloud(options);

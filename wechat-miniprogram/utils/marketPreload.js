@@ -42,14 +42,32 @@ function klineKey(symbol, period) {
   return `${String(symbol || '').toUpperCase()}:${period}`;
 }
 
-function requestJson(path, timeout = 20000) {
+function requestJson(path, timeout = 20000, structuredError = false) {
   const apiBase = getGlobalData().apiBase || '';
   return new Promise((resolve) => {
     request({
       url: `${apiBase}${path}`,
       timeout,
-      success: (res) => resolve((res && res.data) || null),
-      fail: () => resolve(null)
+      success: (res) =>
+        resolve(
+          (res && res.data) ||
+            (structuredError
+              ? { ok: false, error: '指数分时读取失败，请稍后重试' }
+              : null)
+        ),
+      fail: (err) => {
+        if (!structuredError) {
+          resolve(null);
+          return;
+        }
+        const raw = String((err && err.errMsg) || '');
+        resolve({
+          ok: false,
+          error: /timeout|timed out|超时/i.test(raw)
+            ? '指数分时读取超时，请稍后重试'
+            : '指数分时读取失败，请稍后重试'
+        });
+      }
     });
   });
 }
@@ -104,14 +122,15 @@ function fetchSharedIndexChart(indexKey, period, days = 1, force = false) {
   const basePath = `/api/index-kline?index=${encodeURIComponent(
     indexKey
   )}&period=${encodeURIComponent(period)}&days=${encodeURIComponent(days)}`;
-  const task = requestJson(`${basePath}&fast=1`, 8000)
+  const fastTimeout = Number(days) > 1 ? 15000 : 8000;
+  const task = requestJson(`${basePath}&fast=1`, fastTimeout, true)
     .then((fastData) => {
       if (fastData?.ok && Array.isArray(fastData.rows) && fastData.rows.length) {
         return fastData;
       }
-      return requestJson(`${basePath}&fast=0`, 25000).then((fallbackData) => {
+      return requestJson(`${basePath}&fast=0`, 25000, true).then((fallbackData) => {
         if (fallbackData?.ok) return fallbackData;
-        return fastData;
+        return fastData || fallbackData;
       });
     })
     .then((data) => {
