@@ -5231,11 +5231,7 @@ async function repairIndexSeries(indexKey, period) {
     currentSession
   );
 
-  indexTrendCache.delete(indexKey);
-  indexTrendFailureUntil.delete(indexKey);
-  indexGiwFailureUntil.delete(indexKey);
-  indexQuoteCache.delete(indexKey);
-  indexMinuteHydrationAttempts.delete(`${indexKey}:${period}`);
+  clearIndexCaches(indexKey);
   await refreshData(indexKey).catch(() => {});
 
   let trend = null;
@@ -5285,6 +5281,26 @@ async function repairIndexSeries(indexKey, period) {
     summary: `检测：${issueText}；${resultText}`,
     source: trend?.source || (period === 'regular' ? '指数备用数据' : '成分股加权合成')
   };
+}
+
+function clearIndexCaches(indexKey) {
+  indexTrendCache.delete(indexKey);
+  indexTrendFailureUntil.delete(indexKey);
+  indexGiwFailureUntil.delete(indexKey);
+  indexQuoteCache.delete(indexKey);
+  indexPreviousCloseCache.delete(indexKey);
+  for (const key of [...indexMinuteHydrationAttempts.keys()]) {
+    if (key.startsWith(`${indexKey}:`)) indexMinuteHydrationAttempts.delete(key);
+  }
+  for (const key of [...multiDayPayloadCache.keys()]) {
+    if (key.startsWith(`${indexKey}:`)) multiDayPayloadCache.delete(key);
+  }
+  for (const key of [...indexHistoryCache.keys()]) {
+    if (key.startsWith(`${indexKey}:`)) indexHistoryCache.delete(key);
+  }
+  for (const key of [...indexHistoryInFlight.keys()]) {
+    if (key.startsWith(`${indexKey}:`)) indexHistoryInFlight.delete(key);
+  }
 }
 
 function sendJson(res, payload, statusCode = 200) {
@@ -5646,6 +5662,11 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (indexKey === 'ai') {
+      for (const key of [...multiDayPayloadCache.keys()]) {
+        if (key.startsWith('ai:')) multiDayPayloadCache.delete(key);
+      }
+      aiHistoryCache.clear();
+      aiHistoryInFlight.clear();
       sendJson(res, {
         ok: true,
         index: indexKey,
@@ -5653,27 +5674,15 @@ const server = http.createServer(async (req, res) => {
         repaired: false,
         before: { healthy: true, issues: [], pointCount: 0 },
         after: { healthy: true, issues: [], pointCount: 0 },
-        summary: 'AI主线由实时成分股等权合成，无需单独修复缓存',
+        summary: 'AI主线已按最新成分股重新计算',
         source: 'AI成分股等权合成'
       });
       return;
     }
-    if (!isIndexPeriodTrading(period, Date.now())) {
-      sendJson(res, {
-        ok: true,
-        index: indexKey,
-        period,
-        repaired: false,
-        before: { healthy: true, issues: [], pointCount: 0 },
-        after: { healthy: true, issues: [], pointCount: 0 },
-        summary: '检测：美股休市；本时段无需修复',
-        source: '美股休市'
-      });
-      return;
-    }
+    const trading = isIndexPeriodTrading(period, Date.now());
     try {
       const result = await repairIndexSeries(indexKey, period);
-      sendJson(res, { ok: true, index: indexKey, period, ...result });
+      sendJson(res, { ok: true, index: indexKey, period, ...result, trading });
     } catch (err) {
       sendJson(res, { ok: false, error: err.message }, 500);
     }

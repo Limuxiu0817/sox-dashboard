@@ -2,6 +2,7 @@ const { request } = require('./api');
 const {
   fetchSharedIndexChart,
   getCachedIndexChart,
+  invalidateSharedIndexCharts,
   rememberMarketData,
   startBackgroundPreload
 } = require('./marketPreload');
@@ -347,6 +348,7 @@ function createMarketPage(indexKey) {
           ? 'full'
           : this.data.periodSort;
       this.indexChartCache = {};
+      invalidateSharedIndexCharts(this.data.indexKey);
       this.setData({ repairing: true, sortAsc: false });
       const repairRequest = new Promise((resolve) => {
         request({
