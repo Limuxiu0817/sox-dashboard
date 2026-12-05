@@ -5569,7 +5569,9 @@ function serveStatic(req, res) {
               ? 'application/json; charset=utf-8'
               : ext === '.svg'
                 ? 'image/svg+xml'
-                : 'application/octet-stream';
+                : ext === '.woff2'
+                  ? 'font/woff2'
+                  : 'application/octet-stream';
     res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-cache' });
     res.end(data);
   });

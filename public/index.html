@@ -3,67 +3,76 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0a1118" />
     <title>零点波动 · 个人数据轨迹观察</title>
     <link rel="icon" type="image/png" href="/zero-point-wave-avatar.png?v=3ffe26eb0ede" />
-    <link rel="stylesheet" href="/styles.css?v=cd12af05832b" />
+    <link rel="stylesheet" href="/styles.css?v=959b5b0460ca" />
   </head>
-  <body>
+  <body class="dark">
     <header class="topbar">
-      <div class="title-block">
-        <div class="eyebrow" id="eyebrow">零点波动 · PHLX Semiconductor Index</div>
-        <h1 id="pageTitle">费城半导体 · 30 只成分股</h1>
+      <div class="brand-lockup">
+        <div class="brand-name">零点波动</div>
+        <div class="brand-tag">个人数据轨迹观察</div>
+        <span id="eyebrow" hidden>零点波动</span>
       </div>
       <div class="market-meta">
-        <div class="source-line">
-          <span class="source-dot" id="sourceDot"></span>
-          <span id="sourceName">读取中</span>
-        </div>
-        <div class="clock-line">
-          <span>美东 <strong id="etTime">--</strong></span>
-          <span>北京 <strong id="beijingTime">--</strong></span>
+        <div class="header-tools">
+          <div class="clock-line">
+            <span>美东 <strong id="etTime">--</strong></span>
+            <span>北京 <strong id="beijingTime">--</strong></span>
+          </div>
+          <span class="source-line">
+            <span class="source-dot" id="sourceDot"></span>
+            <span id="sourceName">读取中</span>
+          </span>
+          <span id="updateMeta">最后更新 --</span>
+          <span class="session-badge" id="sessionBadge">--</span>
+          <button class="theme-button" id="themeButton" type="button" aria-label="切换主题">
+            <svg class="theme-icon moon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z" />
+            </svg>
+            <svg class="theme-icon sun" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41" />
+            </svg>
+          </button>
+          <button class="repair-button" id="repairButton" type="button" aria-label="刷新并检测修复">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 6v5h-5M4 18v-5h5M18.5 9A7 7 0 0 0 6 6.5L4 9m16 6-2 2.5A7 7 0 0 1 5.5 15" />
+            </svg>
+            <span id="repairButtonText">刷新</span>
+          </button>
         </div>
       </div>
     </header>
 
-    <section class="toolbar" aria-label="指数与时段选择">
+    <section class="toolbar" aria-label="时段与市场">
       <div class="toolbar-left">
-        <div class="index-tabs" id="indexTabs">
-          <button class="index-tab active" data-index="sox" type="button">半导体 SOX</button>
-          <button class="index-tab" data-index="ndx" type="button">纳斯达克100 NDX</button>
-          <button class="index-tab" data-index="top10" type="button">美股市值前十五</button>
-          <button class="index-tab" data-index="ai" type="button">AI主线</button>
+        <div class="control-block" id="sessionControl">
+          <div class="segments" id="segments" role="group" aria-label="时段">
+            <button class="segment" data-sort="pre" type="button">盘前</button>
+            <button class="segment" data-sort="regular" type="button">盘中</button>
+            <button class="segment" data-sort="post" type="button">盘后</button>
+            <button class="segment" data-sort="overnight" type="button">夜盘</button>
+            <button class="segment" data-sort="full" type="button">全天</button>
+          </div>
         </div>
-        <div class="segments" id="segments">
-          <button class="segment" data-sort="pre">盘前</button>
-          <button class="segment" data-sort="regular">盘中</button>
-          <button class="segment" data-sort="post">盘后</button>
-          <button class="segment" data-sort="overnight">夜盘</button>
-          <button class="segment" data-sort="full">全天</button>
+        <div class="control-block" id="dayControl" hidden>
+          <div class="segments day-tabs" id="dayTabs" role="group" aria-label="跨度">
+            <button class="day-tab" data-days="2" type="button" aria-pressed="false">2日</button>
+            <button class="day-tab" data-days="3" type="button" aria-pressed="false">3日</button>
+            <button class="day-tab" data-days="4" type="button" aria-pressed="false">4日</button>
+            <button class="day-tab" data-days="5" type="button" aria-pressed="false">5日</button>
+            <button class="day-tab" data-days="10" type="button" aria-pressed="false">10日</button>
+          </div>
         </div>
       </div>
-      <div class="toolbar-actions">
-        <button class="repair-button" id="repairButton" type="button" aria-label="检测并修复指数走势">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-          </svg>
-          <span id="repairButtonText">检测修复</span>
-        </button>
-        <button class="theme-button" id="themeButton" type="button" aria-label="切换主题">
-          <svg class="theme-icon moon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z" />
-          </svg>
-          <svg class="theme-icon sun" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="4" />
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41" />
-          </svg>
-        </button>
-        <span class="session-badge" id="sessionBadge">--</span>
-        <button class="refresh-button" id="refreshButton" type="button" aria-label="刷新">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M20 6v5h-5M4 18v-5h5M18.5 9A7 7 0 0 0 6 6.5L4 9m16 6-2 2.5A7 7 0 0 1 5.5 15" />
-          </svg>
-        </button>
-      </div>
+      <nav class="index-tabs" id="indexTabs" aria-label="市场">
+        <button class="index-tab active" data-index="sox" type="button">半导体 SOX</button>
+        <button class="index-tab" data-index="ndx" type="button">纳斯达克100 NDX</button>
+        <button class="index-tab" data-index="top10" type="button">美股市值前十五</button>
+        <button class="index-tab" data-index="ai" type="button">AI主线</button>
+      </nav>
     </section>
 
     <main class="content">
@@ -83,9 +92,10 @@
           </div>
 
           <aside class="index-data-panel" aria-label="指数行情数据">
-            <button class="index-mode-button" id="indexModeButton" type="button">多日线</button>
+            <button class="index-mode-button" id="indexModeButton" type="button" aria-pressed="false">多日线</button>
             <div class="index-overview-title">
-              <div class="index-kicker">INDEX TREND · <span id="indexChartPeriod">盘前</span></div>
+              <div class="index-kicker" id="viewTitle">SOX · 全天</div>
+              <span id="indexChartPeriod" hidden>全天</span>
               <div class="index-name" id="indexChartTitle">指数走势</div>
               <div class="index-source" id="indexChartSource">正在读取指数分时</div>
             </div>
@@ -187,13 +197,8 @@
     </div>
 
     <footer class="footer">
-      <span id="updateMeta">最后更新 --</span>
       <span class="footer-legal">
-        <a
-          href="https://beian.miit.gov.cn/"
-          target="_blank"
-          rel="noopener noreferrer"
-        >新ICP备2026011889号-1</a>
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">新ICP备2026011889号-1</a>
       </span>
       <span id="errorText" class="error-text"></span>
       <p class="footer-disclaimer">
@@ -201,6 +206,6 @@
       </p>
     </footer>
 
-    <script src="/app.js?v=1786e9fef31e"></script>
+    <script src="/app.js?v=b72fd572fa1e"></script>
   </body>
 </html>

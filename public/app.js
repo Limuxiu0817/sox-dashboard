@@ -7,7 +7,6 @@ const PERIOD_NAMES = {
   overnight: '夜盘',
   full: '全天'
 };
-const MULTI_DAY_OPTIONS = [2, 3, 4, 5, 10];
 const AI_SECTOR_COLORS = {
   compute: '#38bdf8',
   storage: '#f5b942',
@@ -32,7 +31,7 @@ const state = {
   periodAsc: false,
   indexKey: 'sox',
   indexMultiDay: false,
-  indexDays: 2,
+  indexDays: 3,
   loading: false,
   dataCache: new Map(),
   modalRows: null,
@@ -70,13 +69,17 @@ const els = {
   beijingTime: document.getElementById('beijingTime'),
   sessionBadge: document.getElementById('sessionBadge'),
   segments: document.getElementById('segments'),
+  dayTabs: document.getElementById('dayTabs'),
+  viewTitle: document.getElementById('viewTitle'),
   tableBody: document.getElementById('tableBody'),
   table: document.getElementById('stockTable'),
   updateMeta: document.getElementById('updateMeta'),
   errorText: document.getElementById('errorText'),
-  refreshButton: document.getElementById('refreshButton'),
   repairButton: document.getElementById('repairButton'),
   repairButtonText: document.getElementById('repairButtonText'),
+  sessionControl: document.getElementById('sessionControl'),
+  dayControl: document.getElementById('dayControl'),
+  indexModeButton: document.getElementById('indexModeButton'),
   themeButton: document.getElementById('themeButton'),
   stockModal: document.getElementById('stockModal'),
   modalClose: document.getElementById('modalClose'),
@@ -97,7 +100,6 @@ const els = {
   indexOverview: document.querySelector('.index-overview'),
   aiSectorPanel: document.getElementById('aiSectorPanel'),
   aiSectorLegend: document.getElementById('aiSectorLegend'),
-  indexModeButton: document.getElementById('indexModeButton'),
   indexChartTitle: document.getElementById('indexChartTitle'),
   indexChartPeriod: document.getElementById('indexChartPeriod'),
   indexChartSource: document.getElementById('indexChartSource'),
@@ -491,6 +493,88 @@ function indexChartPeriodKey() {
   return chooseDefaultSort();
 }
 
+const INDEX_CODES = {
+  sox: 'SOX',
+  ndx: 'NDX',
+  top10: 'TOP15',
+  ai: 'AI'
+};
+const CLOSED_REPLAY_WARNING = '当前休市，展示最近交易日历史走势';
+const REPLAY_DAY_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  month: 'numeric',
+  day: 'numeric'
+});
+
+function viewTitleText() {
+  const code = INDEX_CODES[state.indexKey] || 'SOX';
+  if (state.indexMultiDay) return `${code} · ${state.indexDays}日`;
+  const sessionName =
+    state.sortKey === 'marketCap' ? '总市值' : PERIOD_NAMES[indexChartPeriodKey()] || '全天';
+  return `${code} · ${sessionName}`;
+}
+
+function syncViewTitle() {
+  if (els.viewTitle) els.viewTitle.textContent = viewTitleText();
+  if (els.indexChartPeriod) {
+    els.indexChartPeriod.textContent = state.indexMultiDay
+      ? `${state.indexDays}日`
+      : PERIOD_NAMES[indexChartPeriodKey()] || '--';
+  }
+}
+
+function replayAnchor(payload) {
+  const bounds = payload?.bounds;
+  if (bounds && Number.isFinite(bounds.end)) return bounds.end - 60000;
+  const rows = payload?.rows || [];
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (Number.isFinite(rows[index]?.ts)) return rows[index].ts;
+  }
+  if (bounds && Number.isFinite(bounds.start)) return bounds.start;
+  return null;
+}
+
+function replayDateLabel(payload) {
+  const timestamp = replayAnchor(payload);
+  if (!timestamp) return '';
+  const parts = REPLAY_DAY_FORMATTER.formatToParts(new Date(timestamp));
+  const month = parts.find((part) => part.type === 'month')?.value;
+  const day = parts.find((part) => part.type === 'day')?.value;
+  if (!month || !day) return '';
+  return `${Number(month)}月${Number(day)}日`;
+}
+
+function formatMarketNotice(payload) {
+  const warning = payload?.warning || '';
+  if (!warning) return '';
+  if (warning === CLOSED_REPLAY_WARNING || warning.startsWith('当前休市，展示最近交易日')) {
+    const date = replayDateLabel(payload);
+    return date ? `当前休市，展示 ${date} 走势` : CLOSED_REPLAY_WARNING;
+  }
+  return warning;
+}
+
+function applyMarketNotice(payload) {
+  const text = formatMarketNotice(payload);
+  els.indexMarketNotice.textContent = text;
+  els.indexMarketNotice.hidden = !text;
+}
+
+function viewIsLive() {
+  if (state.indexMultiDay) return false;
+  if (state.indexKey === 'top10') return Boolean(state.data?.marketOpen);
+  if (state.indexChartMeta && typeof state.indexChartMeta.tradingDay === 'boolean') {
+    return state.indexChartMeta.tradingDay;
+  }
+  return Boolean(state.data?.marketOpen);
+}
+
+function renderQuoteMode() {
+  const live = viewIsLive();
+  els.sessionBadge.textContent = live ? '实时更新' : '历史回放';
+  els.sessionBadge.classList.toggle('open', live);
+}
+
 function indexDisplayName() {
   if (state.indexKey === 'ndx') return '纳斯达克100指数';
   if (state.indexKey === 'ai') return 'AI主线指数';
@@ -502,6 +586,7 @@ function resetIndexChart(message) {
   state.indexChartBounds = null;
   state.indexChartMeta = null;
   els.indexChartPrice.textContent = '--';
+  els.indexChartPrice.className = 'placeholder';
   els.indexChartChange.textContent = '--';
   els.indexChartChangeValue.textContent = '--';
   els.indexChartChange.className = 'flat';
@@ -570,9 +655,8 @@ function updateIndexOverview(payload) {
         : null;
   const cls = metricClass(changePct);
   els.indexChartTitle.textContent = indexDisplayName();
-  els.indexChartPeriod.textContent = state.indexMultiDay
-    ? `${state.indexDays}日线`
-    : PERIOD_NAMES[indexChartPeriodKey()] || '--';
+  syncViewTitle();
+  renderQuoteMode();
   const coverage =
     payload.estimated && Number.isFinite(payload.estimatedCoverage)
       ? ` · 覆盖 ${(payload.estimatedCoverage * 100).toFixed(0)}%`
@@ -623,12 +707,7 @@ function drawIndexChart(rows, bounds, payload = {}) {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
-  if (payload.warning) {
-    els.indexMarketNotice.textContent = payload.warning;
-    els.indexMarketNotice.hidden = false;
-  } else {
-    els.indexMarketNotice.hidden = true;
-  }
+  applyMarketNotice(payload);
 
   const validRows = (rows || []).filter(
     (row) => Number.isFinite(row.close) && Number.isFinite(row.ts)
@@ -649,7 +728,7 @@ function drawIndexChart(rows, bounds, payload = {}) {
     els.indexChartMessage.hidden = false;
     els.indexChartMessage.textContent = payload.partial
       ? '正在读取指数分时…'
-      : payload.warning || '该时段暂无指数分时，稍后自动更新';
+      : formatMarketNotice(payload) || '该时段暂无指数分时，稍后自动更新';
     return;
   }
   els.indexChartMessage.hidden = true;
@@ -707,16 +786,19 @@ function drawIndexChart(rows, bounds, payload = {}) {
     );
   }
   const style = getComputedStyle(document.body);
-  const textColor = style.getPropertyValue('--muted').trim() || '#647282';
-  const surfaceColor = style.getPropertyValue('--surface').trim() || '#ffffff';
-  const borderColor = style.getPropertyValue('--border-soft').trim() || '#edf1f5';
-  const upColor = style.getPropertyValue('--up').trim() || '#07865b';
-  const downColor = style.getPropertyValue('--down').trim() || '#d0342c';
-  const markerHighColor = style.getPropertyValue('--marker-high').trim() || '#c88700';
-  const markerLowColor = style.getPropertyValue('--marker-low').trim() || '#0b9f91';
+  const textColor = style.getPropertyValue('--muted').trim() || '#9aa3ae';
+  const surfaceColor =
+    style.getPropertyValue('--plot').trim() ||
+    style.getPropertyValue('--surface').trim() ||
+    '#0c1218';
+  const borderColor = style.getPropertyValue('--border-soft').trim() || 'rgba(236, 230, 216, 0.07)';
+  const upColor = style.getPropertyValue('--up').trim() || '#3ee0a4';
+  const downColor = style.getPropertyValue('--down').trim() || '#ff6d6d';
+  const markerHighColor = style.getPropertyValue('--marker-high').trim() || '#f0b429';
+  const markerLowColor = style.getPropertyValue('--marker-low').trim() || '#8eb6ff';
   const lineColor =
     preClose !== null && values[values.length - 1] < preClose ? downColor : upColor;
-  const pad = { left: 54, right: 12, top: 14, bottom: 10 };
+  const pad = { left: 64, right: 16, top: 18, bottom: 14 };
   const chartWidth = width - pad.left - pad.right;
   const chartHeight = height - pad.top - pad.bottom;
   const xAt = (time) => {
@@ -737,7 +819,7 @@ function drawIndexChart(rows, bounds, payload = {}) {
   };
   const yAt = (value) => pad.top + ((max - value) / range) * chartHeight;
 
-  ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif';
+  ctx.font = '12px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
   ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i += 1) {
     const y = pad.top + (i / 4) * chartHeight;
@@ -756,9 +838,8 @@ function drawIndexChart(rows, bounds, payload = {}) {
   }
 
   if (state.indexMultiDay && payload.multiDay) {
-    const dayDividerColor = document.body.classList.contains('dark')
-      ? '#b8c3d1'
-      : '#8190a0';
+    const dayDividerColor =
+      getComputedStyle(document.body).getPropertyValue('--day-line').trim() || '#b8c3d1';
     const seenDays = new Set();
     const dayStarts = [];
     for (const row of validRows) {
@@ -825,7 +906,7 @@ function drawIndexChart(rows, bounds, payload = {}) {
     ctx.fill();
     traceRows(segment);
     ctx.strokeStyle = lineColor;
-    ctx.lineWidth = 1.8;
+    ctx.lineWidth = 2.15;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.stroke();
@@ -1008,6 +1089,7 @@ async function loadIndexChart(force = false) {
       yearRangeUpdatedAt: payload.yearRangeUpdatedAt || null,
       stale: Boolean(payload.stale),
       warning: payload.warning || '',
+      tradingDay: typeof payload.tradingDay === 'boolean' ? payload.tradingDay : null,
       aiSectorSeries: payload.aiSectorSeries || [],
       multiDay: Boolean(payload.multiDay),
       days: Number(payload.days) || days,
@@ -1216,13 +1298,13 @@ function drawMinuteChart(rows, bounds) {
   };
   const yAt = (value) => padTop + ((paddedMax - value) / range) * chartHeight;
 
-  ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif';
+  ctx.font = '12px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
   ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i += 1) {
     const y = padTop + (i / 4) * chartHeight;
     const value = paddedMax - (i / 4) * range;
     const label = value.toFixed(2);
-    ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif';
+    ctx.font = '12px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
     const labelWidth = ctx.measureText(label).width;
     ctx.fillStyle = surfaceColor;
     ctx.fillRect(2, y - 8, labelWidth + 8, 16);
@@ -1320,7 +1402,7 @@ function drawMinuteChart(rows, bounds) {
   }
 
   ctx.fillStyle = textColor;
-  ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif';
+  ctx.font = '12px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
   const visibleTicks =
     width >= 620
       ? timeTicks
@@ -1566,7 +1648,7 @@ function renderStatus() {
   const { data } = state;
   if (!data) return;
   els.eyebrow.textContent = data.indexEyebrow || '--';
-  els.pageTitle.textContent = data.indexTitle || '--';
+  if (els.pageTitle) els.pageTitle.textContent = data.indexTitle || '--';
   els.sourceName.textContent = data.source || '--';
   els.sourceDot.className = 'source-dot';
   if (data.futuConnected) els.sourceDot.classList.add('connected');
@@ -1574,14 +1656,7 @@ function renderStatus() {
 
   els.etTime.textContent = data.etTime || '--';
   els.beijingTime.textContent = data.beijingLabel || '--';
-  const viewName =
-    state.indexKey === 'top10'
-      ? '实时总市值'
-      : state.sortKey === 'marketCap'
-        ? '总市值'
-        : PERIOD_NAMES[state.sortKey] || data.sessionLabel || '--';
-  els.sessionBadge.textContent = `查看 ${viewName}`;
-  els.sessionBadge.classList.toggle('open', Boolean(data.marketOpen));
+  renderQuoteMode();
   els.errorText.textContent = data.error || state.indexChartFailureText || '';
   if (state.indexChartFailureText && !data.error) els.errorText.classList.remove('repair-ok');
   updateModalHeader();
@@ -1598,8 +1673,9 @@ function renderStatus() {
 
   const updated = data.lastUpdated ? new Date(data.lastUpdated) : null;
   const pollSeconds = (data.session && data.session !== 'closed' ? POLL_LIVE_MS : POLL_IDLE_MS) / 1000;
+  const quoteState = data.marketOpen ? '行情实时' : '行情休市';
   els.updateMeta.textContent = updated
-    ? `最后更新 ${updated.toLocaleTimeString('zh-CN', { hour12: false })} · 每 ${pollSeconds} 秒自动刷新`
+    ? `最后更新 ${updated.toLocaleTimeString('zh-CN', { hour12: false })} · ${quoteState} · 每 ${pollSeconds} 秒`
     : '最后更新 --';
 }
 
@@ -1609,39 +1685,41 @@ function renderIndexTabs() {
   });
 }
 
+function renderDayTabs() {
+  if (!els.dayTabs) return;
+  els.dayTabs.querySelectorAll('.day-tab').forEach((button) => {
+    const days = Number(button.dataset.days);
+    const active = state.indexMultiDay && days === state.indexDays;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+
 function renderIndexModeButton() {
-  els.indexModeButton.textContent = state.indexMultiDay ? '当日' : '多日线';
+  if (!els.indexModeButton) return;
   els.indexModeButton.classList.toggle('active', state.indexMultiDay);
+  els.indexModeButton.setAttribute('aria-pressed', state.indexMultiDay ? 'true' : 'false');
 }
 
 function renderIndexOverviewStatus() {
   const top10Mode = state.indexKey === 'top10';
+  const hideSessions = top10Mode || state.indexMultiDay;
   els.indexOverview.hidden = top10Mode;
-  els.segments.hidden = top10Mode;
+  els.segments.hidden = hideSessions;
+  if (els.sessionControl) els.sessionControl.hidden = hideSessions;
+  if (els.dayControl) els.dayControl.hidden = top10Mode || !state.indexMultiDay;
+  renderIndexModeButton();
+  document.body.classList.toggle('page-top10', top10Mode);
+  document.body.classList.toggle('multi-day', state.indexMultiDay && !top10Mode);
+  syncViewTitle();
   if (top10Mode) return;
   els.indexChartTitle.textContent = indexDisplayName();
-  els.indexChartPeriod.textContent = state.indexMultiDay
-    ? `${state.indexDays}日线`
-    : PERIOD_NAMES[indexChartPeriodKey()] || '--';
 }
 
 function renderSegments() {
   const top10Mode = state.indexKey === 'top10';
-  const buttons = [...els.segments.querySelectorAll('.segment')];
-  buttons.forEach((button, index) => {
-    if (state.indexMultiDay) {
-      const days = MULTI_DAY_OPTIONS[index];
-      button.textContent = `${days}日`;
-      button.dataset.days = String(days);
-      delete button.dataset.sort;
-      button.classList.toggle('active', days === state.indexDays);
-    } else {
-      const key = PERIOD_LIST[index];
-      button.textContent = PERIOD_NAMES[key];
-      button.dataset.sort = key;
-      delete button.dataset.days;
-      button.classList.toggle('active', key === state.sortKey);
-    }
+  els.segments.querySelectorAll('.segment').forEach((button) => {
+    button.classList.toggle('active', button.dataset.sort === state.sortKey);
   });
   els.table.querySelectorAll('th.sortable').forEach((th) => {
     th.classList.toggle('locked', top10Mode && th.dataset.sort !== 'marketCap');
@@ -1730,6 +1808,7 @@ function renderAiSectorPanel() {
 
 function render() {
   renderIndexTabs();
+  renderDayTabs();
   renderIndexModeButton();
   renderIndexOverviewStatus();
   renderStatus();
@@ -1741,7 +1820,7 @@ function render() {
 async function load(force = false) {
   if (state.loading) return;
   state.loading = true;
-  els.refreshButton.classList.add('loading');
+  if (!state.repairingIndex) els.repairButton.classList.add('loading');
   try {
     const requestedIndex = state.indexKey;
     const suffix = `index=${encodeURIComponent(requestedIndex)}`;
@@ -1772,7 +1851,7 @@ async function load(force = false) {
     els.errorText.textContent = `读取失败：${err.message}`;
   } finally {
     state.loading = false;
-    els.refreshButton.classList.remove('loading');
+    if (!state.repairingIndex) els.repairButton.classList.remove('loading');
   }
 }
 
@@ -1811,7 +1890,7 @@ async function repairIndexChart() {
     state.repairingIndex = false;
     els.repairButton.disabled = false;
     els.repairButton.classList.remove('loading');
-    els.repairButtonText.textContent = '检测修复';
+    els.repairButtonText.textContent = '刷新';
   }
 }
 
@@ -1848,34 +1927,58 @@ els.indexTabs.addEventListener('click', async (event) => {
   await load(false);
 });
 
-els.indexModeButton.addEventListener('click', () => {
+function selectDaySpan(days) {
   if (state.indexKey === 'top10') return;
+  const nextDays = Math.min(10, Math.max(1, Number(days) || 1));
+  if (nextDays <= 1) {
+    if (!state.indexMultiDay) return;
+    state.indexMultiDay = false;
+    state.sortKey =
+      state.periodSortKey && PERIOD_KEYS.includes(state.periodSortKey)
+        ? state.periodSortKey
+        : chooseDefaultSort();
+    state.indexChartCache.clear();
+    state.animateNextRender = true;
+    render();
+    loadIndexChart(true);
+    return;
+  }
+  if (state.indexMultiDay && nextDays === state.indexDays) return;
   if (!state.indexMultiDay) {
     if (PERIOD_KEYS.includes(state.sortKey)) state.periodSortKey = state.sortKey;
     state.indexMultiDay = true;
-    state.indexDays = state.indexDays || 2;
-  } else {
-    state.indexMultiDay = false;
-    state.sortKey = state.periodSortKey || chooseDefaultSort();
+    state.sortKey = 'full';
+    state.periodAsc = false;
+    state.marketCapAsc = false;
   }
+  state.indexDays = nextDays;
   state.indexChartCache.clear();
+  state.animateNextRender = true;
   render();
   loadIndexChart(true);
+}
+
+function toggleMultiDay() {
+  if (state.indexKey === 'top10') return;
+  if (state.indexMultiDay) {
+    selectDaySpan(1);
+    return;
+  }
+  selectDaySpan(state.indexDays >= 2 ? state.indexDays : 3);
+}
+
+els.indexModeButton.addEventListener('click', toggleMultiDay);
+
+els.dayTabs.addEventListener('click', (event) => {
+  const button = event.target.closest('.day-tab');
+  if (!button) return;
+  selectDaySpan(button.dataset.days);
 });
 
 els.segments.addEventListener('click', (event) => {
   if (state.indexKey === 'top10') return;
   const button = event.target.closest('.segment');
-  if (!button) return;
-  if (state.indexMultiDay) {
-    const days = Math.min(10, Math.max(2, Number(button.dataset.days) || 2));
-    if (days === state.indexDays) return;
-    state.indexDays = days;
-    state.indexChartCache.clear();
-    render();
-    loadIndexChart(true);
-    return;
-  }
+  if (!button || !button.dataset.sort) return;
   const previousChartPeriod = indexChartPeriodKey();
   if (button.dataset.sort === state.sortKey && state.sortKey !== 'marketCap') {
     state.periodAsc = !state.periodAsc;
@@ -1910,10 +2013,16 @@ els.table.addEventListener('click', (event) => {
   if (indexChartPeriodKey() !== previousChartPeriod) loadIndexChart();
 });
 
-els.refreshButton.addEventListener('click', () => load(true));
-els.repairButton.addEventListener('click', repairIndexChart);
+els.repairButton.addEventListener('click', () => {
+  if (state.repairingIndex) return;
+  if (state.indexKey === 'top10') {
+    load(true);
+    return;
+  }
+  repairIndexChart();
+});
 
-applyTheme(localStorage.getItem(THEME_KEY) || 'light');
+applyTheme(localStorage.getItem(THEME_KEY) || 'dark');
 
 els.themeButton.addEventListener('click', () => {
   applyTheme(document.body.classList.contains('dark') ? 'light' : 'dark');
