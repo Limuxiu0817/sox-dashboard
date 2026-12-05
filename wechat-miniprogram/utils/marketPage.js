@@ -658,11 +658,21 @@ function createMarketPage(indexKey) {
               : cached.rows.length > payload.rows.length
                 ? mergeChartRows(cached.rows, payload.rows, payload.bounds)
                 : payload.rows;
-            if (!payload.rows.length) payload.rows = cached.rows;
+            if (!payload.rows.length) {
+              const previousWindow = cached.bounds;
+              const nextWindow = payload.bounds;
+              const sameWindow =
+                !nextWindow ||
+                (previousWindow &&
+                  previousWindow.start === nextWindow.start &&
+                  previousWindow.end === nextWindow.end);
+              if (sameWindow) payload.rows = cached.rows;
+            }
           }
           payload.partial = payload.multiDay
             ? Boolean(data.partial)
-            : chartSeriesStartsLate(payload.rows, payload.bounds);
+            : Boolean(data.partial) ||
+              chartSeriesStartsLate(payload.rows, payload.bounds);
           this.indexChartCache[key] = payload;
           this.applyIndexChart(payload);
           resolve();

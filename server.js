@@ -1747,6 +1747,12 @@ function mostRecentCompletedIndexPeriodReference(period, timestamp) {
   return previousTradingDayReference(timestamp);
 }
 
+// 休市日的钟点落在盘前、盘中、盘后或夜盘时，重放最近一个已完成交易日的真实分时。
+// 不用当前价铺一条横线。
+function indexSessionIsLive(period, timestamp = Date.now()) {
+  return isIndexPeriodTrading(period, timestamp);
+}
+
 function mostRecentCompletedTradingDate(referenceTimestamp = Date.now()) {
   const parts = getEtParts(new Date(referenceTimestamp));
   const clock = usSessionClock(parts);
@@ -4804,13 +4810,10 @@ function buildAiIndexPayload(period) {
   const nowTs = Date.now();
   const currentEt = getEtParts(new Date(nowTs));
   const currentSession = getSession(currentEt);
-  const weekendOrHoliday = !isUsMarketTradingDay(currentEt);
-  const referenceTs =
-    weekendOrHoliday && currentSession === 'closed'
-      ? previousTradingDayReference(nowTs)
-      : nowTs;
-  const clockInClosedPeriod =
-    !isIndexPeriodTrading(period, nowTs) && isClockInPeriod(currentEt, period);
+  const periodTrading = indexSessionIsLive(period, nowTs);
+  const referenceTs = periodTrading
+    ? nowTs
+    : mostRecentCompletedIndexPeriodReference(period, nowTs);
   const bounds = sessionBounds(period, referenceTs);
   const regularRowsForPost =
     period === 'post'
@@ -4824,20 +4827,13 @@ function buildAiIndexPayload(period) {
     period === 'post' && regularRowsForPost.length
       ? num(regularRowsForPost[regularRowsForPost.length - 1].close)
       : null;
-  let rows = [];
-  let source = 'AI成分股等权合成';
+  const rows = buildAiPeriodRows(period, bounds, currentSession, postBaseline);
+  const source = 'AI成分股等权合成';
   let warning = null;
-  if (clockInClosedPeriod) {
-    if (period === 'overnight') {
-      rows = [];
-      warning = '周末休市，无夜盘数据';
-    } else {
-      rows = buildFlatMarketRows(bounds, 1000, nowTs);
-      warning = '美股休市，本时段无交易';
-    }
-    source = '美股休市';
-  } else {
-    rows = buildAiPeriodRows(period, bounds, currentSession, postBaseline);
+  if (!periodTrading) {
+    warning = rows.length
+      ? '当前休市，展示最近交易日历史走势'
+      : '最近交易日该时段暂无分时';
   }
   const values = rows.map((row) => row.close).filter(Number.isFinite);
   const price = values.length ? values[values.length - 1] : null;
@@ -4845,15 +4841,7 @@ function buildAiIndexPayload(period) {
   const rangeHigh = values.length ? Math.max(...values) : null;
   const rangeLow = values.length ? Math.min(...values) : null;
   const currentOverview = buildAiSectorOverview(period === 'full' ? 'full' : period);
-  const sectorSeries =
-    clockInClosedPeriod && period === 'overnight'
-      ? []
-      : buildAiSectorSeries(
-          period,
-          bounds,
-          currentSession,
-          clockInClosedPeriod ? 1000 : null
-        );
+  const sectorSeries = buildAiSectorSeries(period, bounds, currentSession, null);
   const publicMembers = contexts.ai.constituents.filter((item) => item.public !== false);
   let advances = 0;
   let declines = 0;
@@ -4890,7 +4878,7 @@ function buildAiIndexPayload(period) {
     declines,
     unchanged,
     constituentCount: publicMembers.length,
-    source: source === '美股休市' ? source : `${source}（美股 + 港股）`,
+    source: `${source}（美股 + 港股）`,
     estimated: true,
     estimatedCoverage:
       publicMembers.length > 0
@@ -4898,7 +4886,7 @@ function buildAiIndexPayload(period) {
             Number.isFinite(num(contexts.ai.store[item.symbol]?.[period]?.changePct))
           ).length / publicMembers.length
         : 0,
-    tradingDay: !clockInClosedPeriod,
+    tradingDay: periodTrading,
     stale: false,
     warning,
     aiSectors: currentOverview.sectors,
@@ -6093,51 +6081,9 @@ const server = http.createServer(async (req, res) => {
     }
     const requestNow = Date.now();
     const requestEt = getEtParts(new Date(requestNow));
-    const periodTrading = isIndexPeriodTrading(period, requestNow);
-    const clockInClosedPeriod =
-      !periodTrading && isClockInPeriod(requestEt, period);
-    if (clockInClosedPeriod) {
-      const cachedYearRange = getCachedIndexYearRange(indexKey);
-      loadIndexPreviousCloseCache();
-      calibratePreviousCloseFromTrend(indexKey);
-      const preClose = indexPreviousCloseCache.get(indexKey)?.price ?? null;
-      const bounds = sessionBounds(period, requestNow);
-      const weekendOvernight = period === 'overnight';
-      const rows = weekendOvernight ? [] : buildFlatMarketRows(bounds, preClose, requestNow);
-      sendJson(res, {
-        ok: true,
-        index: indexKey,
-        period,
-        rows,
-        bounds,
-        preClose,
-        previousRegularClose: preClose,
-        price: preClose,
-        changePct: 0,
-        changeValue: 0,
-        openPrice: preClose,
-        averagePrice: preClose,
-        rangeHigh: preClose,
-        rangeLow: preClose,
-        amplitude: 0,
-        advances: null,
-        declines: null,
-        unchanged: null,
-        constituentCount: contexts[indexKey]?.constituents?.length ?? null,
-        week52High: cachedYearRange?.high ?? null,
-        week52Low: cachedYearRange?.low ?? null,
-        yearRangeSource: cachedYearRange?.source ?? null,
-        yearRangeUpdatedAt: cachedYearRange?.updatedAt ?? null,
-        source: '美股休市',
-        estimated: false,
-        estimatedCoverage: null,
-        tradingDay: false,
-        stale: false,
-        warning: weekendOvernight ? '周末休市，无夜盘数据' : '美股休市，本时段无交易'
-      });
-      return;
-    }
-    const completedPeriodView = !periodTrading && !clockInClosedPeriod;
+    const periodTrading = indexSessionIsLive(period, requestNow);
+    // 周末或假日的钟点即使落在盘前/盘中/盘后/夜盘，也重放最近交易日的真实走势，不铺横线。
+    const completedPeriodView = !periodTrading;
     const effectiveReferenceTs = completedPeriodView
       ? mostRecentCompletedIndexPeriodReference(period, requestNow)
       : requestNow;
@@ -6512,7 +6458,13 @@ const server = http.createServer(async (req, res) => {
       ) {
         const shape = buildFallbackShape(indexKey, bounds);
         const endPrice = estimatePeriodPrice(indexKey, period, periodBaseline);
-        if (shape?.length && Number.isFinite(endPrice)) {
+        const baselinePrice = Number(periodBaseline);
+        const shapeMoves =
+          Number.isFinite(endPrice) &&
+          (!Number.isFinite(baselinePrice) ||
+            Math.abs(endPrice - baselinePrice) >
+              Math.max(0.05, Math.abs(baselinePrice) * 0.0001));
+        if (shape?.length && shapeMoves) {
           rows = shape.map((sample) => {
             const close =
               periodBaseline + (endPrice - periodBaseline) * sample.ratio;
@@ -6573,7 +6525,17 @@ const server = http.createServer(async (req, res) => {
         rows = mergeIndexSeries([carried, rows], bounds);
       }
       rows = rememberSessionSeries(indexKey, period, bounds, rows);
-      const partialSeries = seriesStartsLate(rows, bounds);
+      const realPointCount = rows.filter(
+        (row) => row && !row.syntheticBaseline && Number.isFinite(row.close)
+      ).length;
+      const hydrationStillRunning = ['overnight', 'pre', 'regular', 'post'].some(
+        (sessionPeriod) =>
+          (period === 'full' || sessionPeriod === period) &&
+          indexMinuteHydration.has(`${indexKey}:${sessionPeriod}`)
+      );
+      const partialSeries =
+        seriesStartsLate(rows, bounds) ||
+        (viewingHistorical && hydrationStillRunning && realPointCount < 2);
       const last = rows[rows.length - 1];
       // 报价必须跟随当前所选时段的走势末点，否则夜盘/盘后会被常规盘快照价覆盖。
       const price = last?.close ?? baseline?.price ?? preClose;
@@ -6764,6 +6726,8 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     collectStockMinutePoints,
     buildSyntheticIndexSeries,
     sessionBounds,
+    indexSessionIsLive,
+    mostRecentCompletedIndexPeriodReference,
     clearIndexCaches,
     mergeMultiDayPreferring,
     __setContexts(value) {
