@@ -217,6 +217,39 @@ function traceMonotoneSeries(ctx, points) {
   }
 }
 
+function chartSeriesStartsLate(rows, bounds) {
+  const real = (rows || []).filter(
+    (row) =>
+      row &&
+      !row.syntheticBaseline &&
+      Number.isFinite(row.ts) &&
+      Number.isFinite(row.close)
+  );
+  if (!real.length || !bounds || !(bounds.end > bounds.start)) return false;
+  return real[0].ts - bounds.start > (bounds.end - bounds.start) * 0.18;
+}
+
+function mergeCachedChartRows(previousRows, nextRows, bounds) {
+  const byMinute = new Map();
+  const consider = (row, overwrite) => {
+    if (!row || !Number.isFinite(row.close) || !Number.isFinite(row.ts)) return;
+    if (
+      bounds &&
+      Number.isFinite(bounds.start) &&
+      Number.isFinite(bounds.end) &&
+      (row.ts < bounds.start || row.ts > bounds.end)
+    ) {
+      return;
+    }
+    const key = Math.floor(row.ts / 60000);
+    if (!overwrite && byMinute.has(key)) return;
+    byMinute.set(key, { ...row, ts: row.ts });
+  };
+  for (const row of previousRows || []) consider(row, false);
+  for (const row of nextRows || []) consider(row, true);
+  return [...byMinute.values()].sort((a, b) => a.ts - b.ts);
+}
+
 function splitRowsByDay(rows) {
   if (!Array.isArray(rows) || !rows.length) return [];
   const sorted = [...rows].sort((a, b) => a.ts - b.ts);
@@ -612,8 +645,9 @@ function drawIndexChart(rows, bounds, payload = {}) {
   if (!validRows.length) {
     els.indexChartRange.hidden = true;
     els.indexChartMessage.hidden = false;
-    els.indexChartMessage.textContent =
-      payload.warning || '该时段暂无指数分时，稍后自动更新';
+    els.indexChartMessage.textContent = payload.partial
+      ? '正在读取指数分时…'
+      : payload.warning || '该时段暂无指数分时，稍后自动更新';
     return;
   }
   els.indexChartMessage.hidden = true;
@@ -869,7 +903,12 @@ async function loadIndexChart(force = false) {
   const days = state.indexMultiDay ? state.indexDays : 1;
   const cacheKey = `${indexKey}:${period}:${days}`;
   const cached = state.indexChartCache.get(cacheKey);
-  const ttl = period === state.data?.session ? 7000 : 60000;
+  const ttl =
+    cached?.partial || chartSeriesStartsLate(cached?.rows, cached?.bounds)
+      ? 4000
+      : period === state.data?.session
+        ? 7000
+        : 60000;
   if (cached) {
     state.indexChartRows = cached.rows;
     state.indexChartBounds = cached.bounds;
@@ -895,9 +934,33 @@ async function loadIndexChart(force = false) {
       throw new Error(payload.error || `HTTP ${response.status}`);
     }
     if (requestId !== state.indexChartRequestId || state.indexKey !== indexKey) return;
+    const previous = state.indexChartCache.get(cacheKey);
+    const incomingRows = payload.rows || [];
+    let bounds = payload.bounds || previous?.bounds || null;
+    let rows = incomingRows;
+    if (!state.indexMultiDay) {
+      rows = mergeCachedChartRows(previous?.rows, incomingRows, bounds);
+    } else if ((previous?.rows?.length || 0) > incomingRows.length) {
+      const unionBounds =
+        previous?.bounds && bounds
+          ? {
+              start: Math.min(previous.bounds.start, bounds.start),
+              end: Math.max(previous.bounds.end, bounds.end)
+            }
+          : bounds;
+      rows = mergeCachedChartRows(previous?.rows, incomingRows, unionBounds);
+      bounds = unionBounds;
+    }
+    if (!rows.length && previous?.rows?.length) {
+      rows = previous.rows;
+      bounds = previous.bounds || bounds;
+    }
+    const partial = state.indexMultiDay
+      ? Boolean(payload.partial)
+      : chartSeriesStartsLate(rows, bounds);
     const next = {
-      rows: payload.rows || [],
-      bounds: payload.bounds || null,
+      rows,
+      bounds,
       preClose: payload.previousRegularClose ?? payload.preClose ?? null,
       price: payload.price ?? null,
       changePct: payload.changePct ?? null,
@@ -923,6 +986,7 @@ async function loadIndexChart(force = false) {
       aiSectorSeries: payload.aiSectorSeries || [],
       multiDay: Boolean(payload.multiDay),
       days: Number(payload.days) || days,
+      partial,
       timestamp: Date.now()
     };
     state.indexChartCache.set(cacheKey, next);
@@ -933,16 +997,21 @@ async function loadIndexChart(force = false) {
     drawIndexChart(next.rows, next.bounds, next);
   } catch (err) {
     if (requestId !== state.indexChartRequestId) return;
-    state.indexChartError = err.message;
+    state.indexChartError = '';
     if (state.indexChartRows?.length) {
       els.indexChartSource.textContent = `${
         state.indexChartMeta?.source || '指数分时'
-      } · 更新延迟`;
+      } · 数据延迟`;
       els.indexChartMessage.hidden = true;
+      const cached = state.indexChartCache.get(cacheKey);
+      if (cached) {
+        cached.partial = true;
+        cached.timestamp = Date.now();
+      }
     } else {
-      els.indexChartMessage.textContent = `指数分时读取失败：${err.message}`;
+      els.indexChartMessage.textContent = '正在读取指数分时…';
       els.indexChartMessage.hidden = false;
-      els.indexChartSource.textContent = '指数分时读取失败';
+      els.indexChartSource.textContent = '正在读取指数分时';
     }
     state.lastIndexChartRefresh = Date.now() - CHART_REFRESH_MS + CHART_RETRY_MS;
   } finally {
