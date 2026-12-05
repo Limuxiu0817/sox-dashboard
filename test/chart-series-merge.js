@@ -145,6 +145,26 @@ function testMultiDayMergeKeepsMissingDays() {
   );
 }
 
+function testClosedDayReplaysLastSession() {
+  const saturdayPre = Date.parse('2026-12-05T13:16:00Z');
+  const fridayPre = Date.parse('2026-12-04T13:16:00Z');
+  assert.strictEqual(server.indexSessionIsLive('pre', saturdayPre), false);
+  assert.strictEqual(server.indexSessionIsLive('regular', Date.parse('2026-12-05T16:00:00Z')), false);
+  assert.strictEqual(server.indexSessionIsLive('post', Date.parse('2026-12-05T21:30:00Z')), false);
+  assert.strictEqual(server.indexSessionIsLive('overnight', Date.parse('2026-12-06T01:30:00Z')), false);
+  assert.strictEqual(server.indexSessionIsLive('full', saturdayPre), false);
+  assert.strictEqual(server.indexSessionIsLive('regular', Date.parse('2026-12-07T15:00:00Z')), true);
+  for (const period of ['pre', 'regular', 'post', 'overnight', 'full']) {
+    const reference = server.mostRecentCompletedIndexPeriodReference(period, saturdayPre);
+    assert.deepStrictEqual(
+      server.sessionBounds(period, reference),
+      server.sessionBounds(period, fridayPre),
+      period
+    );
+  }
+}
+
+testClosedDayReplaysLastSession();
 testMergeKeepsEarlierPath();
 testSeriesStartsLateIgnoresBaseline();
 testRolloverArchivesWalkedMinutes();

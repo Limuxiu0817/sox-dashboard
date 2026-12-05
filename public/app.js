@@ -952,12 +952,20 @@ async function loadIndexChart(force = false) {
       bounds = unionBounds;
     }
     if (!rows.length && previous?.rows?.length) {
-      rows = previous.rows;
-      bounds = previous.bounds || bounds;
+      const previousWindow = previous.bounds;
+      const sameWindow =
+        !bounds ||
+        (previousWindow &&
+          previousWindow.start === bounds.start &&
+          previousWindow.end === bounds.end);
+      if (sameWindow) {
+        rows = previous.rows;
+        bounds = previousWindow || bounds;
+      }
     }
     const partial = state.indexMultiDay
       ? Boolean(payload.partial)
-      : chartSeriesStartsLate(rows, bounds);
+      : Boolean(payload.partial) || chartSeriesStartsLate(rows, bounds);
     const next = {
       rows,
       bounds,
