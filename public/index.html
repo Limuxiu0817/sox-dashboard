@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#0c1016" />
     <title>零点波动 · 个人数据轨迹观察</title>
     <link rel="icon" type="image/png" href="/zero-point-wave-avatar.png?v=3ffe26eb0ede" />
-    <link rel="stylesheet" href="/styles.css?v=6d41f30ebb1d" />
+    <link rel="stylesheet" href="/styles.css?v=e43521922ce8" />
   </head>
   <body class="dark">
     <div class="sheet">
@@ -17,38 +17,36 @@
             class="brand-mark"
             src="/zero-point-wave-avatar.png?v=3ffe26eb0ede"
             alt=""
-            width="44"
-            height="44"
+            width="32"
+            height="32"
           />
           <div class="brand-copy">
             <div class="brand-name">零点波动</div>
-            <div class="eyebrow" id="eyebrow">个人数据轨迹观察</div>
           </div>
         </div>
+
+        <nav class="page-nav" id="indexTabs" aria-label="市场">
+          <button class="index-tab active" data-index="sox" type="button">半导体 SOX</button>
+          <button class="index-tab" data-index="ndx" type="button">纳斯达克100 NDX</button>
+          <button class="index-tab" data-index="top10" type="button">美股市值前十五</button>
+          <button class="index-tab" data-index="ai" type="button">AI主线</button>
+        </nav>
 
         <div class="mast-status">
           <div class="clock-line">
             <span>美东 <strong id="etTime">--</strong></span>
             <span>北京 <strong id="beijingTime">--</strong></span>
           </div>
-          <div class="quiet-line">
-            <span class="source-line">
-              <span class="source-dot" id="sourceDot"></span>
-              <span id="sourceName">读取中</span>
-            </span>
-            <span id="updateMeta">最后更新 --</span>
-            <span class="session-badge" id="sessionBadge">--</span>
-          </div>
+          <span class="source-line">
+            <span class="source-dot" id="sourceDot"></span>
+            <span id="sourceName">读取中</span>
+          </span>
+          <span id="updateMeta">最后更新 --</span>
+          <span class="session-badge" id="sessionBadge">--</span>
         </div>
 
         <div class="mast-actions">
-          <button class="repair-button" id="repairButton" type="button" aria-label="检测并修复指数走势">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-            </svg>
-            <span id="repairButtonText">检测修复</span>
-          </button>
-          <button class="theme-button" id="themeButton" type="button" aria-label="切换主题">
+          <button class="theme-button" id="themeButton" type="button" aria-label="切换主题" title="切换主题">
             <svg class="theme-icon moon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z" />
             </svg>
@@ -57,20 +55,14 @@
               <path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41" />
             </svg>
           </button>
-          <button class="refresh-button" id="refreshButton" type="button" aria-label="刷新">
+          <button class="repair-button" id="repairButton" type="button" aria-label="刷新并检测修复" title="刷新并检测修复">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M20 6v5h-5M4 18v-5h5M18.5 9A7 7 0 0 0 6 6.5L4 9m16 6-2 2.5A7 7 0 0 1 5.5 15" />
             </svg>
+            <span id="repairButtonText">刷新</span>
           </button>
         </div>
       </header>
-
-      <nav class="page-nav" id="indexTabs" aria-label="市场">
-        <button class="index-tab active" data-index="sox" type="button">半导体 SOX</button>
-        <button class="index-tab" data-index="ndx" type="button">纳斯达克100 NDX</button>
-        <button class="index-tab" data-index="top10" type="button">美股市值前十五</button>
-        <button class="index-tab" data-index="ai" type="button">AI主线</button>
-      </nav>
       </div>
 
       <main class="content">
@@ -80,6 +72,7 @@
               <h1 class="view-title" id="viewTitle">SOX · 全天</h1>
               <span class="visually-hidden" id="indexChartPeriod" aria-hidden="true">全天</span>
               <p class="index-name" id="indexChartTitle">指数走势</p>
+              <p class="eyebrow" id="eyebrow">个人数据轨迹观察</p>
               <p class="index-source" id="indexChartSource">正在读取指数分时</p>
             </div>
             <div class="hero-quote">
@@ -102,11 +95,10 @@
                 <span id="indexChartEnd">--:--</span>
               </div>
               <div class="ai-sector-chart-legend" id="aiSectorLegend" hidden></div>
-            </div>
           </div>
 
           <div class="stage-controls">
-            <div class="control-block">
+            <div class="control-block" id="sessionControl">
               <span class="control-label" id="sessionLabel">时段</span>
               <div class="segments" id="segments" role="group" aria-labelledby="sessionLabel">
                 <button class="segment" data-sort="pre" type="button">盘前</button>
@@ -234,6 +226,6 @@
       </section>
     </div>
 
-    <script src="/app.js?v=1a02915c87a0"></script>
+    <script src="/app.js?v=898f552df849"></script>
   </body>
 </html>

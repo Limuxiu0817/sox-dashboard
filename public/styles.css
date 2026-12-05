@@ -99,8 +99,8 @@ a:focus-visible {
 }
 
 .sheet {
-  width: min(1280px, calc(100% - 32px));
-  margin: 16px auto 20px;
+  width: min(1440px, calc(100% - 12px));
+  margin: 6px auto 10px;
   background: var(--surface);
   border: 1px solid var(--rule-strong);
   border-radius: 14px;
@@ -114,12 +114,11 @@ a:focus-visible {
 }
 
 .mast {
-  display: grid;
-  grid-template-columns: minmax(180px, 1fr) auto auto;
+  display: flex;
   align-items: center;
-  gap: 20px;
-  min-height: 64px;
-  padding: 10px var(--inset);
+  gap: 18px;
+  min-height: 52px;
+  padding: 6px var(--inset);
 }
 
 .brand {
@@ -130,25 +129,31 @@ a:focus-visible {
 }
 
 .brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
   flex: 0 0 auto;
+}
+
+.brand-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
 }
 
 .brand-name {
   font-size: 15px;
   font-weight: 650;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 .eyebrow {
-  margin-top: 1px;
+  margin: 0;
   color: var(--faint);
   font-size: 12px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .mast-status {
@@ -271,8 +276,7 @@ a:focus-visible {
 body.dark .theme-icon.sun { display: block; }
 body.dark .theme-icon.moon { display: none; }
 
-.repair-button.loading svg { animation: repair-pulse 0.9s ease-in-out infinite alternate; }
-.refresh-button.loading svg { animation: spin 0.8s linear infinite; }
+.repair-button.loading svg { animation: spin 0.8s linear infinite; }
 
 @keyframes repair-pulse {
   from { transform: rotate(-12deg); }
@@ -284,19 +288,25 @@ body.dark .theme-icon.moon { display: none; }
 .page-nav {
   display: flex;
   align-items: stretch;
-  gap: 4px;
-  padding: 0 var(--inset);
+  flex: 0 0 auto;
+  gap: 0;
+  padding: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
+
+.mast-status,
+.mast-actions { flex: 0 0 auto; }
+
+.repair-button { white-space: nowrap; }
 
 .page-nav::-webkit-scrollbar { display: none; }
 
 .index-tab {
   position: relative;
   flex: 0 0 auto;
-  height: 42px;
-  padding: 0 14px;
+  height: 40px;
+  padding: 0 12px;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -325,54 +335,57 @@ body.dark .theme-icon.moon { display: none; }
 
 .index-overview[hidden],
 .segments[hidden],
+.control-block[hidden],
 .ai-sector-panel[hidden] { display: none; }
 
 .quote-band {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "copy price"
-    "notice notice";
-  align-items: end;
-  gap: 4px 28px;
-  padding: 16px var(--inset) 14px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 10px var(--inset) 8px;
 }
 
-.quote-copy { grid-area: copy; min-width: 0; }
-.hero-quote { grid-area: price; }
-
-.view-title {
-  margin: 0;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-}
-
-.index-name {
-  margin: 4px 0 0;
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
-}
-
-.index-source {
-  margin: 4px 0 0;
-  color: var(--faint);
-  font-size: 12px;
+.quote-copy {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  min-width: 0;
 }
 
 .hero-quote {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.view-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.index-name {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.2;
+}
+
+.index-source {
+  margin: 0;
+  color: var(--faint);
+  font-size: 12px;
 }
 
 #indexChartPrice {
   font-family: var(--font-price);
-  font-size: clamp(3.1rem, 5vw, 4.25rem);
+  font-size: clamp(2.4rem, 4vw, 3.25rem);
   font-weight: 560;
   letter-spacing: -0.045em;
   line-height: 0.86;
@@ -406,8 +419,7 @@ body.dark .theme-icon.moon { display: none; }
 .index-overview-change .flat { color: var(--flat); }
 
 .index-market-notice {
-  grid-area: notice;
-  margin: 6px 0 0;
+  margin: 0;
   color: var(--muted);
   font-size: 13px;
 }
@@ -418,7 +430,7 @@ body.dark .theme-icon.moon { display: none; }
 
 .index-chart-shell {
   position: relative;
-  height: 318px;
+  height: 420px;
   margin: 0;
   border-top: 1px solid var(--rule);
   border-radius: 0;
@@ -503,11 +515,12 @@ body.dark .theme-icon.moon { display: none; }
 .stage-controls {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px 24px;
-  min-height: 52px;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-height: 44px;
   margin-top: 0;
-  padding: 8px var(--inset);
+  padding: 6px var(--inset);
   border-top: 1px solid var(--rule);
   border-bottom: 1px solid var(--rule);
 }
@@ -579,11 +592,12 @@ body.dark .theme-icon.moon { display: none; }
 
 .index-range span {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
   min-width: 0;
-  padding: 10px 14px;
+  padding: 7px 12px 8px;
   border-right: 1px solid var(--rule);
   border-bottom: 1px solid var(--rule);
 }
@@ -1115,19 +1129,13 @@ td.mcap-col {
 .chart-note[hidden] { display: none; }
 
 @media (max-width: 1080px) {
-  .sheet { width: min(1280px, calc(100% - 20px)); }
+  .sheet { width: calc(100% - 12px); }
 
-  .mast {
-    grid-template-columns: 1fr auto;
-    gap: 8px 12px;
-  }
+  .mast { flex-wrap: wrap; gap: 8px 12px; }
+  .page-nav { order: 4; flex: 1 0 100%; }
+  .mast-status { justify-content: flex-start; }
 
-  .mast-status {
-    grid-column: 1 / -1;
-    justify-content: flex-start;
-  }
-
-  .index-chart-shell { height: 280px; }
+  .index-chart-shell { height: 360px; }
 
   .index-range { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .index-range span:nth-child(6n) { border-right: 1px solid var(--rule); }
@@ -1149,36 +1157,23 @@ td.mcap-col {
 
   :root { --inset: 16px; }
 
-  #repairButtonText { display: none; }
-  .repair-button { width: 32px; padding: 0; }
+  .mast { flex-wrap: wrap; }
+  .page-nav { order: 4; flex: 1 0 100%; }
 
-  .quote-band {
-    grid-template-columns: 1fr;
-    grid-template-areas:
-      "copy"
-      "price"
-      "notice";
-    gap: 8px;
-  }
+  #indexChartPrice { font-size: 2.5rem; }
 
-  .hero-quote { align-items: flex-start; }
-
-  #indexChartPrice { font-size: 3.2rem; }
-
-  .index-chart-shell { height: 232px; }
+  .index-chart-shell { height: 300px; }
   .index-chart-axis { padding-left: 12px; padding-right: 12px; }
 
   .stage-controls {
-    align-items: stretch;
-    flex-direction: column;
+    align-items: center;
+    flex-direction: row;
     gap: 8px;
-    padding-top: 10px;
-    padding-bottom: 10px;
   }
 
   .control-block {
-    align-items: stretch;
-    flex-direction: column;
+    align-items: center;
+    flex-direction: row;
     gap: 6px;
   }
 

@@ -75,9 +75,9 @@ const els = {
   table: document.getElementById('stockTable'),
   updateMeta: document.getElementById('updateMeta'),
   errorText: document.getElementById('errorText'),
-  refreshButton: document.getElementById('refreshButton'),
   repairButton: document.getElementById('repairButton'),
   repairButtonText: document.getElementById('repairButtonText'),
+  sessionControl: document.getElementById('sessionControl'),
   themeButton: document.getElementById('themeButton'),
   stockModal: document.getElementById('stockModal'),
   modalClose: document.getElementById('modalClose'),
@@ -485,6 +485,7 @@ function formatHkTime(timestamp) {
 }
 
 function indexChartPeriodKey() {
+  if (state.indexMultiDay) return 'full';
   if (state.sortKey === 'marketCap') return 'full';
   if (PERIOD_KEYS.includes(state.sortKey)) return state.sortKey;
   return chooseDefaultSort();
@@ -505,11 +506,9 @@ const REPLAY_DAY_FORMATTER = new Intl.DateTimeFormat('en-US', {
 
 function viewTitleText() {
   const code = INDEX_CODES[state.indexKey] || 'SOX';
+  if (state.indexMultiDay) return `${code} · ${state.indexDays}日`;
   const sessionName =
-    !state.indexMultiDay && state.sortKey === 'marketCap'
-      ? '总市值'
-      : PERIOD_NAMES[indexChartPeriodKey()] || '全天';
-  if (state.indexMultiDay) return `${code} · ${sessionName} · ${state.indexDays}日`;
+    state.sortKey === 'marketCap' ? '总市值' : PERIOD_NAMES[indexChartPeriodKey()] || '全天';
   return `${code} · ${sessionName}`;
 }
 
@@ -517,7 +516,7 @@ function syncViewTitle() {
   if (els.viewTitle) els.viewTitle.textContent = viewTitleText();
   if (els.indexChartPeriod) {
     els.indexChartPeriod.textContent = state.indexMultiDay
-      ? `${PERIOD_NAMES[indexChartPeriodKey()] || '全天'} · ${state.indexDays}日`
+      ? `${state.indexDays}日`
       : PERIOD_NAMES[indexChartPeriodKey()] || '--';
   }
 }
@@ -1696,10 +1695,12 @@ function renderDayTabs() {
 
 function renderIndexOverviewStatus() {
   const top10Mode = state.indexKey === 'top10';
+  const hideSessions = top10Mode || state.indexMultiDay;
   els.indexOverview.hidden = top10Mode;
-  els.segments.hidden = top10Mode;
+  els.segments.hidden = hideSessions;
+  if (els.sessionControl) els.sessionControl.hidden = hideSessions;
   document.body.classList.toggle('page-top10', top10Mode);
-  if (els.repairButton) els.repairButton.hidden = top10Mode;
+  document.body.classList.toggle('multi-day', state.indexMultiDay && !top10Mode);
   syncViewTitle();
   if (top10Mode) return;
   els.indexChartTitle.textContent = indexDisplayName();
@@ -1808,7 +1809,7 @@ function render() {
 async function load(force = false) {
   if (state.loading) return;
   state.loading = true;
-  els.refreshButton.classList.add('loading');
+  if (!state.repairingIndex) els.repairButton.classList.add('loading');
   try {
     const requestedIndex = state.indexKey;
     const suffix = `index=${encodeURIComponent(requestedIndex)}`;
@@ -1839,7 +1840,7 @@ async function load(force = false) {
     els.errorText.textContent = `读取失败：${err.message}`;
   } finally {
     state.loading = false;
-    els.refreshButton.classList.remove('loading');
+    if (!state.repairingIndex) els.repairButton.classList.remove('loading');
   }
 }
 
@@ -1878,7 +1879,7 @@ async function repairIndexChart() {
     state.repairingIndex = false;
     els.repairButton.disabled = false;
     els.repairButton.classList.remove('loading');
-    els.repairButtonText.textContent = '检测修复';
+    els.repairButtonText.textContent = '刷新';
   }
 }
 
@@ -1986,8 +1987,14 @@ els.table.addEventListener('click', (event) => {
   if (indexChartPeriodKey() !== previousChartPeriod) loadIndexChart();
 });
 
-els.refreshButton.addEventListener('click', () => load(true));
-els.repairButton.addEventListener('click', repairIndexChart);
+els.repairButton.addEventListener('click', () => {
+  if (state.repairingIndex) return;
+  if (state.indexKey === 'top10') {
+    load(true);
+    return;
+  }
+  repairIndexChart();
+});
 
 applyTheme(localStorage.getItem(THEME_KEY) || 'dark');
 
