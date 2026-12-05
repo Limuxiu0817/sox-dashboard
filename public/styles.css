@@ -750,11 +750,6 @@ body.dark .theme-icon.moon {
   color: var(--down);
 }
 
-.ai-sector-card.unavailable {
-  border-style: dashed;
-  opacity: 0.78;
-}
-
 .ai-sector-top {
   display: flex;
   align-items: flex-start;
@@ -794,7 +789,6 @@ body.dark .theme-icon.moon {
 }
 
 .ai-sector-meta,
-.ai-sector-unavailable,
 .ai-sector-empty {
   margin-top: 5px;
   color: var(--muted);

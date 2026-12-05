@@ -258,13 +258,6 @@ function marketForSymbol(symbol) {
   return futuCodeForSymbol(symbol).startsWith('HK.') ? 'HK' : 'US';
 }
 
-function displaySymbolFromFutuCode(code) {
-  const raw = String(code || '').trim().toUpperCase();
-  if (raw.startsWith('HK.')) return `${normalizeHongKongCode(raw)}.HK`;
-  if (raw.startsWith('US.')) return raw.slice(3);
-  return raw;
-}
-
 const AI_SECTOR_DEFS = [
   {
     key: 'compute',
@@ -1763,35 +1756,6 @@ function mostRecentCompletedTradingDate(referenceTimestamp = Date.now()) {
     if (isUsMarketTradingDay(candidate)) return formatDateParts(candidate);
   }
   return null;
-}
-
-function buildFlatMarketRows(bounds, price, endTimestamp = Date.now()) {
-  if (!Number.isFinite(price) || !bounds || bounds.end <= bounds.start) return [];
-  const end = Math.min(Math.max(endTimestamp, bounds.start), bounds.end);
-  const rows = [];
-  for (let timestamp = bounds.start; timestamp <= end; timestamp += 5 * 60000) {
-    rows.push({
-      time: formatEtTimestamp(timestamp),
-      ts: timestamp,
-      open: price,
-      high: price,
-      low: price,
-      close: price,
-      volume: null
-    });
-  }
-  if (!rows.length || rows[rows.length - 1].ts < end) {
-    rows.push({
-      time: formatEtTimestamp(end),
-      ts: end,
-      open: price,
-      high: price,
-      low: price,
-      close: price,
-      volume: null
-    });
-  }
-  return rows;
 }
 
 function getSession(etParts = getEtParts()) {
@@ -4742,7 +4706,7 @@ function selectMultiDayRows(rows, period, days, market = 'US') {
   };
 }
 
-function buildAiSectorSeries(period, bounds, currentSession, flatPrice = null) {
+function buildAiSectorSeries(period, bounds, currentSession) {
   return AI_SECTOR_DEFS.map((sector) => {
     let rows = [];
     const regularRows =
@@ -4761,9 +4725,7 @@ function buildAiSectorSeries(period, bounds, currentSession, flatPrice = null) {
         ? num(regularRows[regularRows.length - 1].close)
         : null;
     const base = Number.isFinite(postBaseline) ? postBaseline : 1000;
-    if (Number.isFinite(flatPrice)) {
-      rows = buildFlatMarketRows(bounds, flatPrice, Date.now());
-    } else if (period === 'full') {
+    if (period === 'full') {
       rows = mergeIndexSeries(
         ['overnight', 'pre', 'regular', 'post'].map((sessionPeriod) =>
           buildSyntheticIndexSeries(
@@ -4841,7 +4803,7 @@ function buildAiIndexPayload(period) {
   const rangeHigh = values.length ? Math.max(...values) : null;
   const rangeLow = values.length ? Math.min(...values) : null;
   const currentOverview = buildAiSectorOverview(period === 'full' ? 'full' : period);
-  const sectorSeries = buildAiSectorSeries(period, bounds, currentSession, null);
+  const sectorSeries = buildAiSectorSeries(period, bounds, currentSession);
   const publicMembers = contexts.ai.constituents.filter((item) => item.public !== false);
   let advances = 0;
   let declines = 0;

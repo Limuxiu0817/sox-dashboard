@@ -40,7 +40,7 @@ fi
 # ----------------------------- 4. 应用目录 -----------------------------
 echo "[4/7] 创建应用目录结构 ..."
 mkdir -p "$APP_DIR"/{data,public}
-# data 目录放 Futu 历史快照缓存（git 不会提交，但需要写权限）
+# data/*.json 是运行时缓存，不入库。data/*.json.gz 是随仓库提交的启动快照。目录需要写权限。
 touch "$APP_DIR"/data/.gitkeep
 chown -R www-data:www-data "$APP_DIR"
 
@@ -111,8 +111,9 @@ cat <<'EOF'
 
  1. 在本地打包后端制品：
     Remove-Item sox-backend.zip -ErrorAction SilentlyContinue
-    Compress-Archive -Path "server.js","futu_*.py","constituents*.json",
-      "public","deploy" -DestinationPath "sox-backend.zip" -Force
+    Compress-Archive -Path "server.js","futu_*.py","constituents.json",
+      "ndx_constituents.json","top10_constituents.json","ai_main_constituents.json",
+      "public","data","deploy" -DestinationPath "sox-backend.zip" -Force
 
  2. 上传 & 解压到云服务器：
     scp sox-backend.zip root@YOUR_SERVER_IP:/opt/
@@ -137,7 +138,7 @@ cat <<'EOF'
 
  7. 启动 Node：
     cd /opt/sox-dashboard && pm2 start deploy/ecosystem.config.js && pm2 save
-    pm2 logs sox-dashboard         # 观察 3s 左右有没有输出 futuConnected: true
+    pm2 logs sox-dashboard         # 确认日志出现「看板已启动」。活跃时段约 1 秒刷新，夜盘 1.5 秒，休市 10 秒
 
  8. 域名 & HTTPS：
     # 先把 nginx-sox-dashboard.conf 里的 YOUR_DOMAIN 替换成真实域名
@@ -146,8 +147,8 @@ cat <<'EOF'
     nginx -t && systemctl reload nginx
     certbot --nginx -d YOUR_DOMAIN
 
- 9. 小程序侧切换：
-    src/services/api.ts → USE_MOCK = false, API_BASE = "https://你的域名"
+ 9. 小程序接口地址：
+    wechat-miniprogram/config.js 的 productionApiBase 设为 "https://你的域名"
     微信开发者后台 → 开发设置 → request 合法域名 加 https://你的域名
 
  详细指引（含故障排查）见：deploy/FUTU-OPEND.md
