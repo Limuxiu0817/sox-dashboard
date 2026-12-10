@@ -1848,25 +1848,25 @@ function renderAiSectorPanel() {
 const PHONE_PAGES = {
   sox: {
     kicker: 'ZERO POINT WAVE · DATA TRACE',
-    title: '费城半导体指数',
+    title: '费城半导体 · 30 只成分股',
     subtitle: '分时轨迹 · 成分股变化记录',
     listTitle: '成分股排序'
   },
   ndx: {
     kicker: 'ZERO POINT WAVE · DATA TRACE',
-    title: '纳斯达克100指数',
+    title: '纳斯达克100 · 101 只成分股',
     subtitle: '分时轨迹 · 成分股变化记录',
     listTitle: '成分股排序'
   },
   ai: {
     kicker: 'ZERO POINT WAVE · AI MAINLINE',
-    title: 'AI主线指数',
+    title: 'AI主线 · 五大板块与核心公司',
     subtitle: '分时轨迹 · 成分股变化记录',
     listTitle: 'AI板块与成分股'
   },
   top10: {
     kicker: 'ZERO POINT WAVE · MARKET CAP',
-    title: '全美股实时总市值前十五',
+    title: '全美股 · 实时总市值前十五',
     subtitle: '实时总市值排名 · 个人数据观察',
     listTitle: '美股市值前十五'
   }
@@ -1882,7 +1882,7 @@ function phoneListSubtitle() {
 function renderPhoneChrome() {
   const page = PHONE_PAGES[state.indexKey] || PHONE_PAGES.sox;
   if (els.phoneKicker) els.phoneKicker.textContent = page.kicker;
-  if (els.phoneTitle) els.phoneTitle.textContent = page.title;
+  if (els.phoneTitle) els.phoneTitle.textContent = state.data?.indexTitle || page.title;
   if (els.phoneSubtitle) els.phoneSubtitle.textContent = page.subtitle;
   if (els.phoneListTitle) els.phoneListTitle.textContent = page.listTitle;
   if (els.phoneListSubtitle) els.phoneListSubtitle.textContent = phoneListSubtitle();

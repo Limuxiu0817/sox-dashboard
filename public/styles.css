@@ -1555,7 +1555,8 @@ body.page-top10 .index-tabs {
 
 
 .phone-only,
-.live-label {
+.live-label,
+.repair-icon-phone {
   display: none;
 }
 
@@ -1724,7 +1725,12 @@ body.page-top10 .index-tabs {
   .topbar .phone-refresh svg {
     width: 16px;
     height: 16px;
+    min-width: 16px;
+    flex: none;
   }
+
+  .topbar .repair-button .repair-icon-desktop { display: none; }
+  .topbar .repair-button .repair-icon-phone { display: block; }
 
   .topbar .phone-refresh svg {
     fill: none;
@@ -1989,20 +1995,21 @@ body.page-top10 .index-tabs {
     grid-column: 2;
     grid-row: 1;
     justify-self: end;
+    align-self: start;
     width: 52px;
-    height: 18px;
+    height: 16px;
     padding: 0;
-    border-radius: 6px;
+    border-radius: 4px;
     background: transparent;
     color: var(--muted);
     font-size: 0;
-    line-height: 18px;
+    line-height: 16px;
   }
 
   .index-mode-button::after {
     content: "多日线";
     font-size: 10px;
-    font-weight: 650;
+    font-weight: 500;
   }
 
   .index-mode-button.active,
@@ -2035,15 +2042,17 @@ body.page-top10 .index-tabs {
   .index-overview-quote strong.flat,
   #indexChartPrice.placeholder {
     color: var(--phone-title);
-    font-size: 15px;
+    font-size: 16px;
+    font-weight: 650;
     letter-spacing: 0;
-    line-height: 1.15;
+    line-height: 1.1;
   }
 
   .index-overview-change {
     justify-content: flex-end;
     gap: 4px;
     font-size: 11px;
+    font-weight: 500;
   }
 
   .index-range {
@@ -2051,7 +2060,7 @@ body.page-top10 .index-tabs {
     grid-row: 1 / span 2;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     grid-template-rows: auto auto;
-    gap: 0 4px;
+    gap: 1px 10px;
     align-content: center;
     margin: 0;
     font-size: 10px;
@@ -2074,33 +2083,25 @@ body.page-top10 .index-tabs {
   .index-range-year-low { grid-column: 3; grid-row: 2; }
 
   .index-range span {
-    gap: 3px;
-    padding: 2px 5px;
-    border: 1px solid var(--border);
-    background: color-mix(in srgb, var(--bg) 78%, transparent);
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
     white-space: nowrap;
-  }
-
-  .index-range-high,
-  .index-range-preclose,
-  .index-range-year-high {
-    border-bottom: 0;
-    border-radius: 6px 6px 0 0;
-  }
-
-  .index-range-low,
-  .index-range-amplitude,
-  .index-range-year-low {
-    border-radius: 0 0 6px 6px;
   }
 
   .index-range b {
     font-size: 0;
+    font-weight: 400;
   }
 
   .index-range b::after {
     font-size: 10px;
-    font-weight: 500;
+    font-weight: 400;
   }
 
   .index-range-high b::after { content: "最高"; }
@@ -2110,7 +2111,10 @@ body.page-top10 .index-tabs {
   .index-range-year-high b::after { content: "历史最高"; }
   .index-range-year-low b::after { content: "历史最低"; }
 
-  .index-range strong { font-size: 11px; }
+  .index-range strong {
+    font-size: 11px;
+    font-weight: 500;
+  }
 
   .index-chart-shell {
     height: 176px;
