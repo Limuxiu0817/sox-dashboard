@@ -169,7 +169,7 @@ function testClosedDayReplaysLastSession() {
 
 function testAssetCacheBustMatchesFiles() {
   const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
-  for (const file of ['styles.css', 'app.js', 'zero-point-wave-avatar.png']) {
+  for (const file of ['styles.css', 'app.js', 'zero-point-wave-avatar.png', 'ghs.png']) {
     const version = crypto
       .createHash('sha256')
       .update(fs.readFileSync(path.join(__dirname, '../public', file)))
