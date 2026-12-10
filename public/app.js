@@ -245,39 +245,6 @@ function traceMonotoneSeries(ctx, points) {
   }
 }
 
-function chartSeriesStartsLate(rows, bounds) {
-  const real = (rows || []).filter(
-    (row) =>
-      row &&
-      !row.syntheticBaseline &&
-      Number.isFinite(row.ts) &&
-      Number.isFinite(row.close)
-  );
-  if (!real.length || !bounds || !(bounds.end > bounds.start)) return false;
-  return real[0].ts - bounds.start > (bounds.end - bounds.start) * 0.18;
-}
-
-function mergeCachedChartRows(previousRows, nextRows, bounds) {
-  const byMinute = new Map();
-  const consider = (row, overwrite) => {
-    if (!row || !Number.isFinite(row.close) || !Number.isFinite(row.ts)) return;
-    if (
-      bounds &&
-      Number.isFinite(bounds.start) &&
-      Number.isFinite(bounds.end) &&
-      (row.ts < bounds.start || row.ts > bounds.end)
-    ) {
-      return;
-    }
-    const key = Math.floor(row.ts / 60000);
-    if (!overwrite && byMinute.has(key)) return;
-    byMinute.set(key, { ...row, ts: row.ts });
-  };
-  for (const row of previousRows || []) consider(row, false);
-  for (const row of nextRows || []) consider(row, true);
-  return [...byMinute.values()].sort((a, b) => a.ts - b.ts);
-}
-
 function splitRowsByDay(rows) {
   if (!Array.isArray(rows) || !rows.length) return [];
   const sorted = [...rows].sort((a, b) => a.ts - b.ts);
@@ -1033,12 +1000,7 @@ async function loadIndexChart(force = false) {
     state.indexChartFailureKey = cacheKey;
   }
   const cached = state.indexChartCache.get(cacheKey);
-  const ttl =
-    cached?.partial || chartSeriesStartsLate(cached?.rows, cached?.bounds)
-      ? 4000
-      : period === state.data?.session
-        ? 7000
-        : 60000;
+  const ttl = period === state.data?.session || period === 'full' ? 5000 : 60000;
   if (cached) {
     state.indexChartRows = cached.rows;
     state.indexChartBounds = cached.bounds;
@@ -1066,36 +1028,21 @@ async function loadIndexChart(force = false) {
     clearIndexChartFailure();
     const previous = state.indexChartCache.get(cacheKey);
     const incomingRows = payload.rows || [];
-    let bounds = payload.bounds || previous?.bounds || null;
+    let bounds = payload.bounds || null;
     let rows = incomingRows;
-    if (!state.indexMultiDay) {
-      rows = mergeCachedChartRows(previous?.rows, incomingRows, bounds);
-    } else if ((previous?.rows?.length || 0) > incomingRows.length) {
-      const unionBounds =
-        previous?.bounds && bounds
-          ? {
-              start: Math.min(previous.bounds.start, bounds.start),
-              end: Math.max(previous.bounds.end, bounds.end)
-            }
-          : bounds;
-      rows = mergeCachedChartRows(previous?.rows, incomingRows, unionBounds);
-      bounds = unionBounds;
-    }
     if (!rows.length && previous?.rows?.length) {
       const previousWindow = previous.bounds;
       const sameWindow =
-        !bounds ||
-        (previousWindow &&
-          previousWindow.start === bounds.start &&
-          previousWindow.end === bounds.end);
+        bounds &&
+        previousWindow &&
+        previousWindow.start === bounds.start &&
+        previousWindow.end === bounds.end;
       if (sameWindow) {
         rows = previous.rows;
-        bounds = previousWindow || bounds;
+        bounds = previousWindow;
       }
     }
-    const partial = state.indexMultiDay
-      ? Boolean(payload.partial)
-      : Boolean(payload.partial) || chartSeriesStartsLate(rows, bounds);
+    const partial = Boolean(payload.partial);
     const next = {
       rows,
       bounds,
