@@ -123,6 +123,20 @@ const els = {
   indexChartMessage: document.getElementById('indexChartMessage'),
   indexChartStart: document.getElementById('indexChartStart'),
   indexChartEnd: document.getElementById('indexChartEnd'),
+  phoneKicker: document.getElementById('phoneKicker'),
+  phoneTitle: document.getElementById('phoneTitle'),
+  phoneSubtitle: document.getElementById('phoneSubtitle'),
+  phoneSourceDot: document.getElementById('phoneSourceDot'),
+  phoneSourceName: document.getElementById('phoneSourceName'),
+  phoneEtTime: document.getElementById('phoneEtTime'),
+  phoneRefreshHint: document.getElementById('phoneRefreshHint'),
+  phoneSession: document.getElementById('phoneSession'),
+  phoneListTitle: document.getElementById('phoneListTitle'),
+  phoneListSubtitle: document.getElementById('phoneListSubtitle'),
+  phoneStockCount: document.getElementById('phoneStockCount'),
+  phoneRefreshButton: document.getElementById('phoneRefreshButton'),
+  summaryPrevClose: document.getElementById('summaryPrevClose'),
+  summaryMarketCap: document.getElementById('summaryMarketCap'),
   minuteChart: document.getElementById('minuteChart'),
   modalVwap: document.getElementById('modalVwap'),
   chartMessage: document.getElementById('chartMessage'),
@@ -158,6 +172,15 @@ function formatMarketCap(value) {
   if (value >= 1e8) return `${(value / 1e8).toFixed(2)}亿`;
   if (value >= 1e4) return `${(value / 1e4).toFixed(2)}万`;
   return value.toFixed(0);
+}
+
+function marketCapTier(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 'cap-base';
+  if (number >= 5e12) return 'cap-ultra';
+  if (number >= 3e12) return 'cap-large';
+  if (number >= 2e12) return 'cap-medium';
+  return 'cap-base';
 }
 
 function metricClass(value) {
@@ -326,7 +349,7 @@ function createRow(symbol) {
     periods: {}
   };
   PERIOD_KEYS.forEach((key) => {
-    const td = makeCell();
+    const td = makeCell(`period-${key}`);
     const metric = document.createElement('div');
     metric.className = 'metric flat';
     const chg = document.createElement('div');
@@ -339,6 +362,13 @@ function createRow(symbol) {
     cells.periods[key] = { td, metric, chg, px, signature: '' };
   });
   cells.price = makeCell('price-col');
+  const liveLabel = document.createElement('span');
+  liveLabel.className = 'live-label';
+  liveLabel.textContent = '最新价';
+  const liveValue = document.createElement('span');
+  liveValue.className = 'live-value';
+  cells.price.append(liveLabel, liveValue);
+  cells.liveValue = liveValue;
   cells.time = makeCell('time-col');
   return { tr, cells };
 }
@@ -422,12 +452,14 @@ function renderTable() {
     if (entry.cells.name.title !== stock.name) entry.cells.name.title = stock.name;
     setText(entry.cells.category, stock.category || '其他');
     setText(entry.cells.mcap, formatMarketCap(stock.marketCap));
+    entry.cells.mcap.className = `mcap-col ${marketCapTier(stock.marketCap)}`;
     entry.cells.mcap.title =
       stock.marketCapCurrency === 'HKD' ? '港元市值' : stock.marketCapCurrency === 'USD' ? '美元市值' : '';
     PERIOD_KEYS.forEach((key) => {
       updateMetric(entry.cells.periods[key], stock[key], key === state.sortKey);
     });
-    setText(entry.cells.price, formatPrice(stock.full?.price));
+    setText(entry.cells.liveValue, formatPrice(stock.full?.price));
+    entry.cells.price.className = `price-col live-${metricClass(stock.full?.changePct)}`;
     const timeLabel =
       state.sortKey === 'marketCap'
         ? stock.full?.label || '--'
@@ -1642,6 +1674,8 @@ function updateModalHeader() {
     els.modalChange.className = 'modal-change flat';
     els.modalChangeValue.textContent = '';
   }
+  if (els.summaryPrevClose) els.summaryPrevClose.textContent = formatPrice(stock.prevClose);
+  if (els.summaryMarketCap) els.summaryMarketCap.textContent = formatMarketCap(stock.marketCap);
 }
 
 function renderStatus() {
@@ -1721,6 +1755,11 @@ function renderSegments() {
   els.segments.querySelectorAll('.segment').forEach((button) => {
     button.classList.toggle('active', button.dataset.sort === state.sortKey);
   });
+  document.body.dataset.sort = state.sortKey || '';
+  document.body.classList.toggle(
+    'sort-asc',
+    state.sortKey === 'marketCap' ? Boolean(state.marketCapAsc) : Boolean(state.periodAsc)
+  );
   els.table.querySelectorAll('th.sortable').forEach((th) => {
     th.classList.toggle('locked', top10Mode && th.dataset.sort !== 'marketCap');
     th.classList.toggle('active', th.dataset.sort === state.sortKey);
@@ -1806,6 +1845,61 @@ function renderAiSectorPanel() {
   els.aiSectorPanel.appendChild(grid);
 }
 
+const PHONE_PAGES = {
+  sox: {
+    kicker: 'ZERO POINT WAVE · DATA TRACE',
+    title: '费城半导体 · 30 只成分股',
+    subtitle: '分时轨迹 · 成分股变化记录',
+    listTitle: '成分股排序'
+  },
+  ndx: {
+    kicker: 'ZERO POINT WAVE · DATA TRACE',
+    title: '纳斯达克100 · 101 只成分股',
+    subtitle: '分时轨迹 · 成分股变化记录',
+    listTitle: '成分股排序'
+  },
+  ai: {
+    kicker: 'ZERO POINT WAVE · AI MAINLINE',
+    title: 'AI主线 · 五大板块与核心公司',
+    subtitle: '分时轨迹 · 成分股变化记录',
+    listTitle: 'AI板块与成分股'
+  },
+  top10: {
+    kicker: 'ZERO POINT WAVE · MARKET CAP',
+    title: '全美股 · 实时总市值前十五',
+    subtitle: '实时总市值排名 · 个人数据观察',
+    listTitle: '美股市值前十五'
+  }
+};
+
+function phoneListSubtitle() {
+  if (state.indexKey === 'top10' || state.sortKey === 'marketCap') return '按实时总市值从高到低';
+  const period = PERIOD_NAMES[state.sortKey] || '盘中';
+  if (state.indexKey === 'ai') return `自建等权 · ${period}涨跌幅`;
+  return `${period}涨跌幅`;
+}
+
+function renderPhoneChrome() {
+  const page = PHONE_PAGES[state.indexKey] || PHONE_PAGES.sox;
+  if (els.phoneKicker) els.phoneKicker.textContent = page.kicker;
+  if (els.phoneTitle) els.phoneTitle.textContent = state.data?.indexTitle || page.title;
+  if (els.phoneSubtitle) els.phoneSubtitle.textContent = page.subtitle;
+  if (els.phoneListTitle) els.phoneListTitle.textContent = page.listTitle;
+  if (els.phoneListSubtitle) els.phoneListSubtitle.textContent = phoneListSubtitle();
+  const count = state.data?.stocks?.length;
+  if (els.phoneStockCount) els.phoneStockCount.textContent = Number.isFinite(count) ? `${count} 只` : '';
+  if (!state.data) return;
+  if (els.phoneSourceName) els.phoneSourceName.textContent = state.data.source || '--';
+  if (els.phoneSourceDot) els.phoneSourceDot.className = els.sourceDot.className;
+  if (els.phoneEtTime) els.phoneEtTime.textContent = state.data.etTime || '--:--';
+  if (els.phoneSession) els.phoneSession.textContent = state.data.sessionLabel || '--';
+  if (els.phoneRefreshHint) {
+    els.phoneRefreshHint.textContent = state.data.lastUpdated
+      ? `${Math.max(1, Number(state.data.nextRefreshIn) || 1)} 秒刷新`
+      : '等待数据';
+  }
+}
+
 function render() {
   renderIndexTabs();
   renderDayTabs();
@@ -1815,12 +1909,14 @@ function render() {
   renderSegments();
   renderTable();
   renderAiSectorPanel();
+  renderPhoneChrome();
 }
 
 async function load(force = false) {
   if (state.loading) return;
   state.loading = true;
   if (!state.repairingIndex) els.repairButton.classList.add('loading');
+  if (els.phoneRefreshButton && !state.repairingIndex) els.phoneRefreshButton.classList.add('loading');
   try {
     const requestedIndex = state.indexKey;
     const suffix = `index=${encodeURIComponent(requestedIndex)}`;
@@ -1852,6 +1948,7 @@ async function load(force = false) {
   } finally {
     state.loading = false;
     if (!state.repairingIndex) els.repairButton.classList.remove('loading');
+    if (els.phoneRefreshButton && !state.repairingIndex) els.phoneRefreshButton.classList.remove('loading');
   }
 }
 
@@ -1861,7 +1958,7 @@ async function repairIndexChart() {
   const period = indexChartPeriodKey();
   state.repairingIndex = true;
   els.repairButton.disabled = true;
-  els.repairButton.classList.add('loading');
+  els.repairButton.classList.add('loading', 'repairing');
   els.repairButtonText.textContent = '检测中';
   els.errorText.textContent = '';
   try {
@@ -1889,7 +1986,7 @@ async function repairIndexChart() {
   } finally {
     state.repairingIndex = false;
     els.repairButton.disabled = false;
-    els.repairButton.classList.remove('loading');
+    els.repairButton.classList.remove('loading', 'repairing');
     els.repairButtonText.textContent = '刷新';
   }
 }
@@ -1980,6 +2077,20 @@ els.segments.addEventListener('click', (event) => {
   const button = event.target.closest('.segment');
   if (!button || !button.dataset.sort) return;
   const previousChartPeriod = indexChartPeriodKey();
+  if (button.dataset.sort === 'marketCap') {
+    if (state.sortKey === 'marketCap') {
+      state.marketCapAsc = !state.marketCapAsc;
+    } else {
+      if (PERIOD_KEYS.includes(state.sortKey)) state.periodSortKey = state.sortKey;
+      state.sortKey = 'marketCap';
+      state.marketCapAsc = false;
+      state.periodAsc = false;
+    }
+    state.animateNextRender = true;
+    render();
+    if (indexChartPeriodKey() !== previousChartPeriod) loadIndexChart();
+    return;
+  }
   if (button.dataset.sort === state.sortKey && state.sortKey !== 'marketCap') {
     state.periodAsc = !state.periodAsc;
   } else {
@@ -2012,6 +2123,13 @@ els.table.addEventListener('click', (event) => {
   render();
   if (indexChartPeriodKey() !== previousChartPeriod) loadIndexChart();
 });
+
+if (els.phoneRefreshButton) {
+  els.phoneRefreshButton.addEventListener('click', () => {
+    if (state.loading || state.repairingIndex) return;
+    load(true);
+  });
+}
 
 els.repairButton.addEventListener('click', () => {
   if (state.repairingIndex) return;
