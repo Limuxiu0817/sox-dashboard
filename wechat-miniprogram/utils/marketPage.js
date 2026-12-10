@@ -164,6 +164,35 @@ function parseTime(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function mergeChartRows(previousRows, nextRows, bounds) {
+  const byMinute = new Map();
+  const consider = (row, overwrite) => {
+    if (!row || !Number.isFinite(row.close) || !Number.isFinite(row.ts)) return;
+    if (
+      bounds &&
+      Number.isFinite(bounds.start) &&
+      Number.isFinite(bounds.end) &&
+      (row.ts < bounds.start || row.ts > bounds.end)
+    ) {
+      return;
+    }
+    const key = Math.floor(row.ts / 60000);
+    if (!overwrite && byMinute.has(key)) return;
+    byMinute.set(key, { ...row, ts: row.ts });
+  };
+  (previousRows || []).forEach((row) => consider(row, false));
+  (nextRows || []).forEach((row) => consider(row, true));
+  return [...byMinute.values()].sort((a, b) => a.ts - b.ts);
+}
+
+function chartSeriesStartsLate(rows, bounds) {
+  const real = (rows || []).filter(
+    (row) => row && !row.syntheticBaseline && Number.isFinite(row.ts) && Number.isFinite(row.close)
+  );
+  if (!real.length || !bounds || !(bounds.end > bounds.start)) return false;
+  return real[0].ts - bounds.start > (bounds.end - bounds.start) * 0.18;
+}
+
 function splitRowsByDay(rows) {
   if (!Array.isArray(rows) || !rows.length) return [];
   const sorted = [...rows].sort((a, b) => a.ts - b.ts);
@@ -606,7 +635,8 @@ function createMarketPage(indexKey) {
           cached = presentIndexChartData(sharedRecord.data, days);
           this.indexChartCache[key] = cached;
         }
-        const ttl = period === this.data.session || period === 'full' ? 5000 : 60000;
+        const ttl =
+          cached?.partial || chartSeriesStartsLate(cached?.rows, cached?.bounds) ? 4000 : period === this.data.session ? 7000 : 60000;
         const sharedFresh =
           sharedRecord &&
           Array.isArray(sharedRecord.data?.rows) &&
@@ -643,22 +673,28 @@ function createMarketPage(indexKey) {
             return;
           }
           const payload = presentIndexChartData(data, days);
-          if (
-            (!payload.rows || !payload.rows.length) &&
-            cached &&
-            cached.rows &&
-            cached.rows.length
-          ) {
-            const previousWindow = cached.bounds;
-            const nextWindow = payload.bounds;
-            const sameWindow =
-              nextWindow &&
-              previousWindow &&
-              previousWindow.start === nextWindow.start &&
-              previousWindow.end === nextWindow.end;
-            if (sameWindow) payload.rows = cached.rows;
+          const sameSession = !payload.multiDay;
+          if (cached && cached.rows && cached.rows.length) {
+            payload.rows = sameSession
+              ? mergeChartRows(cached.rows, payload.rows, payload.bounds)
+              : cached.rows.length > payload.rows.length
+                ? mergeChartRows(cached.rows, payload.rows, payload.bounds)
+                : payload.rows;
+            if (!payload.rows.length) {
+              const previousWindow = cached.bounds;
+              const nextWindow = payload.bounds;
+              const sameWindow =
+                !nextWindow ||
+                (previousWindow &&
+                  previousWindow.start === nextWindow.start &&
+                  previousWindow.end === nextWindow.end);
+              if (sameWindow) payload.rows = cached.rows;
+            }
           }
-          payload.partial = Boolean(data.partial);
+          payload.partial = payload.multiDay
+            ? Boolean(data.partial)
+            : Boolean(data.partial) ||
+              chartSeriesStartsLate(payload.rows, payload.bounds);
           this.indexChartCache[key] = payload;
           this.applyIndexChart(payload);
           resolve();

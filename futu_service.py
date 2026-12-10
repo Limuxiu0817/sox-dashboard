@@ -327,50 +327,6 @@ def fetch_kline(ctx, symbol, period, current, tz_offset):
     return fallback_rows or []
 
 
-def fetch_index_kline(ctx, symbol, start, end):
-    """官方指数 1 分钟 K 线。价格原样返回，不做复权、补点或时段重基准。"""
-    code = futu_code(symbol)
-    rows = []
-    page_key = None
-    for _ in range(8):
-        kwargs = {
-            "start": start,
-            "end": end,
-            "ktype": KLType.K_1M,
-            "autype": AuType.NONE,
-            "session": Session.ALL,
-            "extended_time": True,
-            "max_count": 1000,
-        }
-        if page_key:
-            kwargs["page_req_key"] = page_key
-        result = ctx.request_history_kline(code, **kwargs)
-        ret = result[0]
-        data = result[1] if len(result) > 1 else None
-        next_key = result[2] if len(result) > 2 else None
-        if ret != RET_OK or data is None or len(data) == 0:
-            break
-        for _, row in data.iterrows():
-            rows.append(
-                {
-                    "time": str(row.get("time_key", "")),
-                    "open": to_float(row.get("open")),
-                    "high": to_float(row.get("high")),
-                    "low": to_float(row.get("low")),
-                    "close": to_float(row.get("close")),
-                    "volume": to_float(row.get("volume")),
-                }
-            )
-        if not next_key or next_key == page_key:
-            break
-        page_key = next_key
-    deduped = {}
-    for row in rows:
-        if row["time"]:
-            deduped[row["time"]] = row
-    return [deduped[key] for key in sorted(deduped)]
-
-
 def fetch_history_range(ctx, symbol, days):
     market, _ = split_market_code(symbol)
     now = datetime.now(
@@ -481,14 +437,6 @@ def main():
                     str(request.get("period", "regular")).strip().lower(),
                     bool(request.get("current")),
                     int(request.get("tzOffset", -240)),
-                )
-                emit({"id": request_id, "ok": True, "rows": rows})
-            elif op == "index_kline":
-                rows = fetch_index_kline(
-                    get_ctx(),
-                    str(request.get("symbol", "")).strip().upper(),
-                    str(request.get("start", "")),
-                    str(request.get("end", "")),
                 )
                 emit({"id": request_id, "ok": True, "rows": rows})
             elif op == "history":

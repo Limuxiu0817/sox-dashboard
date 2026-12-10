@@ -179,81 +179,59 @@ function testAssetCacheBustMatchesFiles() {
   }
 }
 
-function testDirectSeriesFollowsPricesNotStoredPercents() {
-  const pre = server.sessionBounds('pre', Date.parse('2026-12-10T11:18:00Z'));
-  const anchor = 9228;
-  const rising = [];
-  const flat = [];
-  const end = pre.start + 150 * 60000;
-  for (let ts = pre.start + 60000; ts <= end; ts += 60000) {
-    const elapsed = (ts - pre.start) / (end - pre.start);
-    rising.push({
-      timestamp: ts,
-      price: 100 * (1 + elapsed * 0.02),
-      changePct: elapsed > 0.7 ? -3.2 : elapsed * 2
-    });
-    flat.push({ timestamp: ts, price: 50, changePct: elapsed > 0.7 ? -3.2 : 0 });
+function testPreserveMinutePathKeepsWeightedLevel() {
+  const now = Date.parse('2026-12-10T12:20:00Z');
+  const pre = server.sessionBounds('pre', now);
+  const anchor = 9228.14;
+  const points = [];
+  for (let ts = pre.start + 60000; ts <= now - 60000; ts += 60000) {
+    points.push({ timestamp: ts, price: 102 + ((ts / 60000) % 5) * 0.02, changePct: 2 });
   }
-  server.__setContexts({
-    sox: {
-      constituents: [
-        { symbol: 'NVDA', public: true },
-        { symbol: 'AVGO', public: true }
-      ],
-      store: {
-        NVDA: {
-          prevClose: 100,
-          marketCap: 3000,
-          minutes: { pre: rising, regular: [], post: [], overnight: [] }
-        },
-        AVGO: {
-          prevClose: 50,
-          marketCap: 1500,
-          minutes: { pre: flat, regular: [], post: [], overnight: [] }
+  const RealDate = Date;
+  const fixedNow = now;
+  global.Date = class extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) return new RealDate(fixedNow);
+      return new RealDate(...args);
+    }
+    static now() {
+      return fixedNow;
+    }
+  };
+  try {
+    server.__setContexts({
+      sox: {
+        constituents: [{ symbol: 'NVDA', public: true }],
+        store: {
+          NVDA: {
+            prevClose: 100,
+            marketCap: 1000,
+            regular: { price: 100 },
+            pre: { price: 99.3, changePct: -0.7, time: '', label: '' },
+            minutes: { pre: points, regular: [], post: [], overnight: [] }
+          }
         }
       }
-    }
-  });
-  const rows = server.buildDirectConstituentIndexSeries('sox', 'pre', anchor, pre);
-  assert.ok(rows.length > 30, `expected a continuous premarket path, got ${rows.length}`);
-  assert.ok(rows.every((row) => !row.syntheticBaseline));
-  assert.ok(rows[0].ts >= pre.start && rows[rows.length - 1].ts <= pre.end);
-  const endReturn = rows[rows.length - 1].close / anchor - 1;
-  assert.ok(
-    endReturn > 0.012 && endReturn < 0.016,
-    `stored -3.2% change leaked into the line, end return ${endReturn}`
-  );
-  let worst = 0;
-  for (let index = 1; index < rows.length; index += 1) {
-    worst = Math.max(worst, Math.abs(rows[index].close - rows[index - 1].close) / anchor);
-    assert.ok(rows[index].ts - rows[index - 1].ts <= 60000);
+    });
+    const kept = server.buildSyntheticIndexSeries('sox', 'pre', anchor, false, null, pre, {
+      preserveMinutePath: true
+    });
+    const spliced = server.buildSyntheticIndexSeries('sox', 'pre', anchor, false, null, pre);
+    assert.ok(kept.length > 10);
+    const keptLast = kept[kept.length - 1].close;
+    assert.ok(
+      Math.abs(keptLast / anchor - 1.02) < 0.002,
+      `kept level ${keptLast}`
+    );
+    assert.ok(Math.abs(keptLast - kept[kept.length - 2].close) / anchor < 0.002);
+    assert.ok(
+      Math.abs(spliced[spliced.length - 1].close / anchor - 0.993) < 0.004,
+      `spliced level ${spliced[spliced.length - 1].close}`
+    );
+    assert.ok(spliced[spliced.length - 1].close < keptLast - anchor * 0.01);
+  } finally {
+    global.Date = RealDate;
   }
-  assert.ok(worst < 0.005, `price path jumped ${(worst * 100).toFixed(2)}%`);
-  assert.ok(rows[rows.length - 1].close > rows[0].close);
-}
-
-function testOfficialFragmentDoesNotCoverSession() {
-  const bounds = { start: 0, end: 150 * 60000 };
-  const fragment = [
-    { ts: 40 * 60000, close: 100 },
-    { ts: 41 * 60000, close: 80 }
-  ];
-  assert.strictEqual(server.officialSeriesCovers(fragment, bounds, bounds.end, true), false);
-  const dense = [];
-  for (let ts = 0; ts <= 120 * 60000; ts += 60000) dense.push({ ts, close: 100 });
-  assert.strictEqual(server.officialSeriesCovers(dense, bounds, 130 * 60000, false), true);
-  const pre = server.sessionBounds('pre', Date.parse('2026-12-10T11:00:00Z'));
-  const sliced = server.sliceRowsToBounds(
-    server.normalizeOfficialIndexRows([
-      { time: '2026-12-10 03:59:00', close: 10 },
-      { time: '2026-12-10 04:00:00', close: 11 },
-      { time: '2026-12-10 04:01:00', close: 12 }
-    ]),
-    pre
-  );
-  assert.ok(sliced.length >= 2);
-  assert.ok(sliced.every((row) => row.ts >= pre.start && row.ts <= pre.end));
-  assert.ok(!sliced.some((row) => row.time.includes('03:59')));
 }
 
 testAssetCacheBustMatchesFiles();
@@ -263,6 +241,5 @@ testSeriesStartsLateIgnoresBaseline();
 testRolloverArchivesWalkedMinutes();
 testHistoricalBoundsUseWalkedMinutes();
 testMultiDayMergeKeepsMissingDays();
-testDirectSeriesFollowsPricesNotStoredPercents();
-testOfficialFragmentDoesNotCoverSession();
+testPreserveMinutePathKeepsWeightedLevel();
 console.log('chart series merge tests passed');
