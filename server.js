@@ -3691,20 +3691,258 @@ function combineSessionFragment(
   return mergeIndexSeries([remembered, estimated, synthetic, preferredRows], windowBounds);
 }
 
+const INDEX_FUTU_SYMBOLS = {
+  sox: '.SOX',
+  ndx: '.NDX'
+};
+const officialIndexCache = new Map();
+const officialMultiDayCache = new Map();
+
+function normalizeOfficialIndexRows(rows) {
+  const byMinute = new Map();
+  for (const row of rows || []) {
+    const close = num(row.close);
+    const ts = Number.isFinite(row.ts) ? row.ts : parseEtTimestamp(row.time);
+    if (!Number.isFinite(close) || close <= 0 || !Number.isFinite(ts)) continue;
+    const minute = Math.floor(ts / 60000);
+    byMinute.set(minute, {
+      time: formatEtTimestamp(minute * 60000),
+      ts: minute * 60000,
+      open: num(row.open) ?? close,
+      high: num(row.high) ?? close,
+      low: num(row.low) ?? close,
+      close,
+      volume: num(row.volume)
+    });
+  }
+  return [...byMinute.values()].sort((a, b) => a.ts - b.ts);
+}
+
+function sliceRowsToBounds(rows, bounds) {
+  if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end)) {
+    return rows || [];
+  }
+  return (rows || []).filter((row) => row.ts >= bounds.start && row.ts <= bounds.end);
+}
+
+function officialSeriesCovers(rows, bounds, nowTs, viewingHistorical) {
+  if (!Array.isArray(rows) || rows.length < 2 || !bounds) return false;
+  const end = viewingHistorical ? bounds.end : Math.min(bounds.end, nowTs);
+  const expected = Math.max(60000, end - bounds.start);
+  const inside = rows.filter((row) => row.ts >= bounds.start && row.ts <= end + 60000);
+  if (inside.length < 2) return false;
+  const span = inside[inside.length - 1].ts - inside[0].ts;
+  const elapsedMinutes = Math.max(1, Math.floor(expected / 60000));
+  return span >= expected * 0.62 && inside.length >= Math.min(8, Math.ceil(elapsedMinutes * 0.5));
+}
+
+async function fetchOfficialIndexKline(indexKey, startTs, endTs) {
+  const symbol = INDEX_FUTU_SYMBOLS[indexKey];
+  if (!symbol || !(endTs > startTs)) return null;
+  const cacheKey = `${indexKey}:${Math.floor(startTs / 60000)}:${Math.floor(endTs / 60000)}`;
+  const cached = officialIndexCache.get(cacheKey);
+  if (cached && Date.now() - cached.timestamp < 5000) return cached;
+  if (!(await isOpenDListening())) return cached || null;
+  let message = null;
+  try {
+    message = await futuKlinePool.request(
+      'index_kline',
+      {
+        symbol,
+        start: formatEtTimestamp(startTs),
+        end: formatEtTimestamp(endTs)
+      },
+      8000
+    );
+  } catch (err) {
+    console.error(`${indexKey.toUpperCase()} 富途指数分钟线读取失败。`, err.message);
+    message = null;
+  }
+  if (!message || message.ok === false || !Array.isArray(message.rows)) return cached || null;
+  const payload = {
+    timestamp: Date.now(),
+    rows: normalizeOfficialIndexRows(message.rows),
+    source: '富途 OpenD 指数分时',
+    connected: true
+  };
+  officialIndexCache.set(cacheKey, payload);
+  if (officialIndexCache.size > 24) {
+    const oldest = [...officialIndexCache.entries()].sort(
+      (a, b) => (a[1].timestamp || 0) - (b[1].timestamp || 0)
+    )[0];
+    if (oldest) officialIndexCache.delete(oldest[0]);
+  }
+  return payload;
+}
+
+function constituentPeriodsFor(period) {
+  return period === 'full' ? ['overnight', 'pre', 'regular', 'post'] : [period];
+}
+
+// 扩展时段官方指数往往没有逐分钟点。这时只用富途成分股的真实成交价，
+// 按各自昨收换算成同一条指数，不读撮合序列，也不在起点补昨收。
+function buildDirectConstituentIndexSeries(indexKey, period, anchor, bounds) {
+  const ctx = contexts?.[indexKey];
+  const anchorPrice = num(anchor);
+  if (!ctx?.constituents || !(anchorPrice > 0) || !bounds || !(bounds.end > bounds.start)) {
+    return [];
+  }
+  const periods = constituentPeriodsFor(period);
+  const members = [];
+  let totalWeight = 0;
+  for (const item of ctx.constituents) {
+    if (item.public === false) continue;
+    const stock = ctx.store?.[item.symbol];
+    const base = num(stock?.prevClose);
+    const weight = num(stock?.marketCap);
+    if (!(base > 0) || !(weight > 0)) continue;
+    const currentRefs = new Set();
+    for (const sessionPeriod of periods) {
+      for (const point of stock?.minutes?.[sessionPeriod] || []) currentRefs.add(point);
+    }
+    const history = [];
+    const current = [];
+    for (const point of periods.flatMap((sessionPeriod) =>
+      collectStockMinutePoints(stock, sessionPeriod)
+    )) {
+      const price = num(point?.price);
+      const ts = num(point?.timestamp);
+      if (!(price > 0) || !Number.isFinite(ts)) continue;
+      if (ts < bounds.start - 15 * 60000 || ts > bounds.end) continue;
+      if (Math.abs(price / base - 1) > 0.5) continue;
+      if (currentRefs.has(point)) current.push({ ts, price });
+      else history.push({ ts, price });
+    }
+    const byMinute = new Map();
+    for (const point of [...history, ...current]) {
+      byMinute.set(Math.floor(point.ts / 60000), point);
+    }
+    const minutes = [...byMinute.values()]
+      .filter((point) => point.ts >= bounds.start && point.ts <= bounds.end)
+      .sort((a, b) => a.ts - b.ts);
+    if (!minutes.length) continue;
+    totalWeight += weight;
+    members.push({ weight, base, minutes });
+  }
+  if (!members.length || !(totalWeight > 0)) return [];
+  let firstMinute = Infinity;
+  let lastMinute = -Infinity;
+  for (const member of members) {
+    firstMinute = Math.min(firstMinute, Math.floor(member.minutes[0].ts / 60000));
+    lastMinute = Math.max(
+      lastMinute,
+      Math.floor(member.minutes[member.minutes.length - 1].ts / 60000)
+    );
+  }
+  if (!Number.isFinite(firstMinute) || lastMinute < firstMinute) return [];
+  const cursors = members.map(() => 0);
+  const rows = [];
+  for (let minute = firstMinute; minute <= lastMinute; minute += 1) {
+    const minuteEnd = (minute + 1) * 60000;
+    let weighted = 0;
+    let used = 0;
+    for (let index = 0; index < members.length; index += 1) {
+      const member = members[index];
+      let cursor = cursors[index];
+      while (cursor < member.minutes.length && member.minutes[cursor].ts < minuteEnd) {
+        cursor += 1;
+      }
+      cursors[index] = cursor;
+      const point = cursor > 0 ? member.minutes[cursor - 1] : null;
+      if (!point) continue;
+      const change = (point.price / member.base - 1) * 100;
+      weighted += change * member.weight;
+      used += member.weight;
+    }
+    if (used < totalWeight * 0.4) continue;
+    const close = anchorPrice * (1 + weighted / used / 100);
+    const ts = minute * 60000;
+    rows.push({
+      time: formatEtTimestamp(ts),
+      ts,
+      open: close,
+      high: close,
+      low: close,
+      close,
+      volume: null
+    });
+  }
+  return rows;
+}
+
+async function resolveIndexChartSeries({
+  indexKey,
+  period,
+  bounds,
+  referenceTs,
+  preClose,
+  viewingHistorical
+}) {
+  const anchor = num(preClose);
+  const fullBounds = sessionBounds('full', referenceTs);
+  const fetchEnd = viewingHistorical
+    ? fullBounds.end
+    : Math.min(fullBounds.end, Date.now() + 60000);
+  const official = await fetchOfficialIndexKline(
+    indexKey,
+    fullBounds.start,
+    Math.max(fullBounds.start + 60000, fetchEnd)
+  );
+  const officialRows = sliceRowsToBounds(official?.rows, bounds);
+  if (officialSeriesCovers(officialRows, bounds, Date.now(), viewingHistorical)) {
+    const end = viewingHistorical ? bounds.end : Math.min(bounds.end, Date.now() + 60000);
+    return {
+      rows: officialRows.filter((row) => row.ts <= end),
+      source: '富途 OpenD 指数分时',
+      estimated: false,
+      coverage: null,
+      preClose: anchor
+    };
+  }
+  const rows = buildDirectConstituentIndexSeries(indexKey, period, anchor, bounds);
+  if (official?.connected && INDEX_FUTU_SYMBOLS[indexKey]) {
+    for (const sessionPeriod of constituentPeriodsFor(period)) {
+      if (sessionPeriod === 'full') continue;
+      hydrateIndexMinuteSeries(indexKey, sessionPeriod, 6, referenceTs).catch((err) => {
+        console.error(
+          `${indexKey.toUpperCase()} ${sessionPeriod} 官方分钟回填失败。`,
+          err.message
+        );
+      });
+    }
+  }
+  return {
+    rows,
+    source: rows.length ? '富途 OpenD 成分股分钟' : '富途 OpenD 指数分时',
+    estimated: false,
+    coverage: null,
+    preClose: anchor
+  };
+}
+
+let openDListenCache = { at: 0, value: null };
+
 function isOpenDListening() {
+  if (openDListenCache.value !== null && Date.now() - openDListenCache.at < 5000) {
+    return Promise.resolve(openDListenCache.value);
+  }
   return new Promise((resolve) => {
+    const finish = (value) => {
+      openDListenCache = { at: Date.now(), value };
+      resolve(value);
+    };
     const socket = net.connect({ host: FUTU_HOST, port: FUTU_PORT, timeout: 800 });
     socket.once('connect', () => {
       socket.destroy();
-      resolve(true);
+      finish(true);
     });
     socket.once('timeout', () => {
       socket.destroy();
-      resolve(false);
+      finish(false);
     });
     socket.once('error', () => {
       socket.destroy();
-      resolve(false);
+      finish(false);
     });
   });
 }
@@ -4506,9 +4744,6 @@ async function refreshDataInner(indexKey) {
     totalStocks: constituents.length
   };
   ctx.status = status;
-  if (['pre', 'post', 'overnight'].includes(session)) {
-    recordEstimatedIndexPoint(indexKey, session, now);
-  }
   persistStore(def.snapshotFile, store);
   persistMinuteSnapshots();
 }
@@ -4857,83 +5092,25 @@ function buildAiIndexPayload(period) {
   };
 }
 
-async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
-  if (!INDEX_MARKET_SECIDS[indexKey]) throw new Error('不支持的指数');
-  if (
-    !options.fast &&
-    (period === 'pre' ||
-      period === 'post' ||
-      period === 'overnight' ||
-      period === 'regular' ||
-      period === 'full' ||
-      days > 5)
-  ) {
-    loadIndexPreviousCloseCache();
-    let base = num(indexPreviousCloseCache.get(indexKey)?.price);
-    if (!Number.isFinite(base) || base <= 0) {
-      const quote = await fetchIndexQuoteFallback(indexKey).catch(() => null);
-      base = num(quote?.prevClose) || num(quote?.price);
-    }
-    const history = await getIndexHistoryMap(indexKey, days, options);
-    const historyRows = buildAiHistoryComposite(
-      history.members,
-      history.rows,
-      period,
-      days,
-      true,
-      indexKey,
-      null,
-      base
-    );
-    if (historyRows.length) {
-      const values = historyRows.map((row) => row.close);
-      const first = historyRows[0];
-      const last = historyRows[historyRows.length - 1];
-      const price = last.close;
-      const rangeHigh = Math.max(...values);
-      const rangeLow = Math.min(...values);
-      const yearRange = getCachedIndexYearRange(indexKey);
-      return {
-        ok: true,
-        index: indexKey,
-        period,
-        days,
-        multiDay: true,
-        rows: downsampleChartRows(historyRows, days >= 10 ? 1800 : 900),
-        bounds: { start: first.ts, end: last.ts },
-        preClose: base,
-        previousRegularClose: base,
-        price,
-        changePct: base ? ((price - base) / base) * 100 : null,
-        changeValue: base ? price - base : null,
-        openPrice: first.close,
-        averagePrice: values.reduce((sum, value) => sum + value, 0) / values.length,
-        rangeHigh,
-        rangeLow,
-        amplitude: first.close ? ((rangeHigh - rangeLow) / first.close) * 100 : null,
-        advances: null,
-        declines: null,
-        unchanged: null,
-        constituentCount: history.members.length,
-        week52High: yearRange?.high ?? null,
-        week52Low: yearRange?.low ?? null,
-        yearRangeSource: yearRange?.source ?? null,
-        yearRangeUpdatedAt: yearRange?.updatedAt ?? null,
-        source: `富途成分股历史合成 · 基准 ${
-          Number.isFinite(base) ? base.toFixed(2) : '--'
-        } · 最近${days}个交易日`,
-        estimated: true,
-        estimatedCoverage: history.members.length / (contexts[indexKey]?.constituents?.length || 1),
-        tradingDay: true,
-        stale: false,
-        warning: null
-      };
-    }
+async function buildConstituentMultiDayFallback(indexKey, period, days, options = {}) {
+  loadIndexPreviousCloseCache();
+  let base = num(indexPreviousCloseCache.get(indexKey)?.price);
+  if (!Number.isFinite(base) || base <= 0) {
+    const quote = await fetchIndexQuoteFallback(indexKey).catch(() => null);
+    base = num(quote?.prevClose) || num(quote?.price);
   }
-  const windowData = await fetchIndexTrendWindow(indexKey, days);
-  const selected = selectMultiDayRows(windowData.rows, period, days, 'US');
-  const rows = selected.rows;
-  if (!rows.length) {
+  const history = await getIndexHistoryMap(indexKey, days, options);
+  const historyRows = buildAiHistoryComposite(
+    history.members,
+    history.rows,
+    period,
+    days,
+    true,
+    indexKey,
+    null,
+    base
+  );
+  if (!historyRows.length) {
     return {
       ok: true,
       index: indexKey,
@@ -4942,7 +5119,7 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
       multiDay: true,
       rows: [],
       bounds: null,
-      preClose: null,
+      preClose: base,
       price: null,
       changePct: null,
       changeValue: null,
@@ -4951,10 +5128,133 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
       amplitude: null,
       openPrice: null,
       averagePrice: null,
-      source: `${windowData.source} · ${days}日`,
+      source: '富途 OpenD 指数分时',
       warning: '最近交易日暂无该时段数据'
     };
   }
+  const values = historyRows.map((row) => row.close);
+  const first = historyRows[0];
+  const last = historyRows[historyRows.length - 1];
+  const price = last.close;
+  const rangeHigh = Math.max(...values);
+  const rangeLow = Math.min(...values);
+  const yearRange = getCachedIndexYearRange(indexKey);
+  return {
+    ok: true,
+    index: indexKey,
+    period,
+    days,
+    multiDay: true,
+    rows: downsampleChartRows(historyRows, days >= 10 ? 1800 : 900),
+    bounds: { start: first.ts, end: last.ts },
+    preClose: base,
+    previousRegularClose: base,
+    price,
+    changePct: base ? ((price - base) / base) * 100 : null,
+    changeValue: base ? price - base : null,
+    openPrice: first.close,
+    averagePrice: values.reduce((sum, value) => sum + value, 0) / values.length,
+    rangeHigh,
+    rangeLow,
+    amplitude: first.close ? ((rangeHigh - rangeLow) / first.close) * 100 : null,
+    advances: null,
+    declines: null,
+    unchanged: null,
+    constituentCount: history.members.length,
+    week52High: yearRange?.high ?? null,
+    week52Low: yearRange?.low ?? null,
+    yearRangeSource: yearRange?.source ?? null,
+    yearRangeUpdatedAt: yearRange?.updatedAt ?? null,
+    source: `富途 OpenD 成分股分钟 · 最近${days}个交易日`,
+    estimated: false,
+    estimatedCoverage: null,
+    tradingDay: true,
+    stale: false,
+    warning: null
+  };
+}
+
+async function buildOfficialMultiDayPayload(indexKey, period, days) {
+  if (!INDEX_FUTU_SYMBOLS[indexKey]) return null;
+  const cacheKey = `${indexKey}:${period}:${days}:${etDateString(Date.now())}`;
+  const cached = officialMultiDayCache.get(cacheKey);
+  if (cached && Date.now() - cached.timestamp < 60 * 1000) return cached.payload;
+  const endTs = Date.now();
+  const startTs = endTs - (days + 4) * 86400000;
+  const official = await fetchOfficialIndexKline(indexKey, startTs, endTs);
+  const selected = selectMultiDayRows(official?.rows || [], period, days, 'US');
+  if (selected.rows.length < 2) return null;
+  const rows = downsampleChartRows(selected.rows, days >= 10 ? 1800 : 900);
+  const values = rows.map((row) => row.close);
+  const first = rows[0];
+  const last = rows[rows.length - 1];
+  const price = last.close;
+  const rangeHigh = Math.max(...values);
+  const rangeLow = Math.min(...values);
+  loadIndexPreviousCloseCache();
+  const preClose = num(indexPreviousCloseCache.get(indexKey)?.price) || first.close;
+  const yearRange = getCachedIndexYearRange(indexKey);
+  const payload = {
+    ok: true,
+    index: indexKey,
+    period,
+    days,
+    multiDay: true,
+    rows,
+    bounds: { start: first.ts, end: last.ts },
+    preClose,
+    previousRegularClose: preClose,
+    price,
+    changePct: preClose ? ((price - preClose) / preClose) * 100 : null,
+    changeValue: preClose ? price - preClose : null,
+    openPrice: first.open ?? first.close,
+    averagePrice: values.reduce((sum, value) => sum + value, 0) / values.length,
+    rangeHigh,
+    rangeLow,
+    amplitude: preClose ? ((rangeHigh - rangeLow) / preClose) * 100 : null,
+    advances: null,
+    declines: null,
+    unchanged: null,
+    constituentCount: contexts[indexKey]?.constituents?.length ?? null,
+    week52High: yearRange?.high ?? null,
+    week52Low: yearRange?.low ?? null,
+    yearRangeSource: yearRange?.source ?? null,
+    yearRangeUpdatedAt: yearRange?.updatedAt ?? null,
+    source: `富途 OpenD 指数分时 · 最近${selected.dates.length}个交易日`,
+    estimated: false,
+    estimatedCoverage: null,
+    tradingDay: true,
+    stale: false,
+    partial: false,
+    warning:
+      selected.dates.length < days
+        ? `仅找到 ${selected.dates.length} 个交易日的${PERIOD_NAMES_FOR_DAYS[period] || period}数据`
+        : null
+  };
+  officialMultiDayCache.set(cacheKey, { timestamp: Date.now(), payload });
+  return payload;
+}
+
+async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
+  if (!INDEX_MARKET_SECIDS[indexKey]) throw new Error('不支持的指数');
+  const officialPayload = await buildOfficialMultiDayPayload(indexKey, period, days).catch(
+    (err) => {
+      console.error(`${indexKey.toUpperCase()} 多日官方分时读取失败。`, err.message);
+      return null;
+    }
+  );
+  if (officialPayload?.rows?.length) return officialPayload;
+  let windowData = null;
+  try {
+    windowData = await fetchIndexTrendWindow(indexKey, days);
+  } catch (err) {
+    console.error(`${indexKey.toUpperCase()} 多日指数分时读取失败。`, err.message);
+    windowData = null;
+  }
+  if (!windowData) return buildConstituentMultiDayFallback(indexKey, period, days, options);
+  const selected = selectMultiDayRows(windowData.rows, period, days, 'US');
+  const rows = selected.rows;
+  if (!rows.length) return buildConstituentMultiDayFallback(indexKey, period, days, options);
   const values = rows.map((row) => row.close);
   const first = rows[0];
   const last = rows[rows.length - 1];
@@ -5428,82 +5728,46 @@ function diagnoseIndexRows(rows, preClose, period, currentSession) {
 
 async function repairIndexSeries(indexKey, period) {
   const currentSession = getSession(getEtParts(new Date()));
-  const beforeTrend = indexTrendCache.get(indexKey) || null;
   loadIndexPreviousCloseCache();
-  const beforePreClose =
-    beforeTrend?.previousRegularClose ||
-    beforeTrend?.preClose ||
-    indexPreviousCloseCache.get(indexKey)?.price ||
-    null;
-  const beforeRows =
-    period === 'regular' && beforeTrend?.rows?.length
-      ? beforeTrend.rows
-      : buildSyntheticIndexSeries(indexKey, period === 'full' ? currentSession : period, beforePreClose);
-  const before = diagnoseIndexRows(
-    beforeRows,
-    beforePreClose,
-    period,
-    currentSession
-  );
-
+  const preClose = num(indexPreviousCloseCache.get(indexKey)?.price);
   clearIndexCaches(indexKey);
   await refreshData(indexKey).catch(() => {});
-
-  let trend = null;
-  try {
-    trend = await fetchIndexTrend(indexKey);
-  } catch (err) {
-    console.error(`${indexKey.toUpperCase()} 修复时指数源仍不可用。`, err.message);
-  }
-  await hydrateIndexMinuteSeries(
+  const nowTs = Date.now();
+  const periodTrading = indexSessionIsLive(period, nowTs);
+  const referenceTs = periodTrading
+    ? nowTs
+    : mostRecentCompletedIndexPeriodReference(period, nowTs);
+  const bounds = sessionBounds(period, referenceTs);
+  const resolved = await resolveIndexChartSeries({
     indexKey,
-    period === 'full' ? currentSession : period,
-    16
-  ).catch(() => {});
-
-  const preClose =
-    trend?.previousRegularClose ||
-    trend?.preClose ||
-    indexPreviousCloseCache.get(indexKey)?.price ||
-    beforePreClose;
-  const bounds = sessionBounds(
     period,
-    period === 'full' || period === currentSession ? Date.now() : trend?.rows?.slice(-1)[0]?.ts || Date.now()
-  );
-  let rows = [];
-  if (period === 'regular' && trend?.rows?.length) {
-    rows = mergeIndexSeries([trend.rows], bounds);
-  } else if (period === 'full') {
-    rows = mergeIndexSeries(
-      [
-        buildSyntheticIndexSeries(indexKey, 'overnight', preClose),
-        buildSyntheticIndexSeries(indexKey, 'pre', preClose),
-        trend?.rows?.length ? trend.rows : buildSyntheticIndexSeries(indexKey, 'regular', preClose),
-        buildSyntheticIndexSeries(indexKey, 'post', preClose)
-      ],
-      bounds
-    );
-  } else {
-    rows = mergeIndexSeries([buildSyntheticIndexSeries(indexKey, period, preClose)], bounds);
-  }
-  const after = diagnoseIndexRows(rows, preClose, period, currentSession);
-  const issueText = before.issues.length ? before.issues.join('、') : '未发现异常';
-  const resultText = after.issues.length ? after.issues.join('、') : '修复完成';
+    bounds,
+    referenceTs,
+    preClose,
+    viewingHistorical: !periodTrading
+  });
+  const after = diagnoseIndexRows(resolved.rows, preClose, period, currentSession);
+  const resultText = after.issues.length ? after.issues.join('、') : '已改用富途官方分时';
   return {
-    repaired: !before.healthy,
-    before,
+    repaired: true,
+    before: after,
     after,
-    summary: `检测：${issueText}；${resultText}`,
-    source: trend?.source || (period === 'regular' ? '指数备用数据' : '成分股加权合成')
+    summary: resultText,
+    source: resolved.source
   };
 }
 
 function clearIndexCaches(indexKey) {
+  for (const key of [...officialIndexCache.keys()]) {
+    if (key.startsWith(`${indexKey}:`)) officialIndexCache.delete(key);
+  }
+  for (const key of [...officialMultiDayCache.keys()]) {
+    if (key.startsWith(`${indexKey}:`)) officialMultiDayCache.delete(key);
+  }
   indexTrendCache.delete(indexKey);
   indexTrendFailureUntil.delete(indexKey);
   indexGiwFailureUntil.delete(indexKey);
   indexQuoteCache.delete(indexKey);
-  indexPreviousCloseCache.delete(indexKey);
   for (const key of [...indexMinuteHydrationAttempts.keys()]) {
     if (key.startsWith(`${indexKey}:`)) indexMinuteHydrationAttempts.delete(key);
   }
@@ -6055,25 +6319,23 @@ const server = http.createServer(async (req, res) => {
     const yearRangePromise = fastMode
       ? Promise.resolve(cachedYearRange)
       : fetchIndexYearRange(indexKey).catch(() => null);
-    const quotePromise = fastMode
-      ? Promise.resolve(indexQuoteCache.get(indexKey) || null)
-      : fetchEastmoneyIndexQuote(indexKey).catch(() => null);
+    const quotePromise = Promise.resolve(indexQuoteCache.get(indexKey) || null);
     try {
       const currentSession = getSession(requestEt);
       const viewingHistorical =
         completedPeriodView || effectiveReferenceTs !== requestNow;
-      let trend = null;
-      let trendMeta = null;
+      let trend = indexTrendCache.get(indexKey) || null;
+      let trendMeta = trend;
       let baseline = null;
       let overviewQuote = null;
       let trendError = null;
-      try {
-        trend = fastMode
-          ? indexTrendCache.get(indexKey) || null
-          : await fetchIndexTrend(indexKey);
-        trendMeta = trend;
-      } catch (err) {
-        trendError = err;
+      if (!fastMode) {
+        fetchIndexTrend(indexKey).catch((err) => {
+          console.error(
+            `${indexKey.toUpperCase()} 指数昨收后台更新失败。`,
+            err.message
+          );
+        });
       }
       if (fastMode && !trend?.rows?.length) trend = null;
       if (trend) {
@@ -6118,21 +6380,7 @@ const server = http.createServer(async (req, res) => {
       }
       overviewQuote = await quotePromise;
       baseline = overviewQuote;
-      if (!fastMode && !trend && !baseline) {
-        try {
-          baseline = await fetchIndexQuoteFallback(indexKey);
-        } catch (err) {
-          loadIndexPreviousCloseCache();
-          if (!Number.isFinite(indexPreviousCloseCache.get(indexKey)?.price)) {
-            throw new Error(
-              `指数分时暂不可用：${trendError?.message || '主数据源失败'}；${err.message}`
-            );
-          }
-          trendError = new Error(
-            `${trendError?.message || '主数据源失败'}；外部指数快照暂不可用，使用富途成分股合成`
-          );
-        }
-      }
+      if (!baseline) baseline = indexQuoteCache.get(indexKey) || null;
       loadIndexPreviousCloseCache();
       const cachedPrevious = indexPreviousCloseCache.get(indexKey);
       const trendIsOfficial =
@@ -6164,342 +6412,21 @@ const server = http.createServer(async (req, res) => {
           yearRangePromise,
           new Promise((resolve) => setTimeout(() => resolve(null), 1500))
         ]));
-      const shouldHydrateHistorical =
-        viewingHistorical &&
-        (period === 'pre' || period === 'post' || period === 'overnight');
-      const needsHistoricalHydration =
-        shouldHydrateHistorical && !fastMode;
-      const needsLiveHydration =
-        !viewingHistorical &&
-        !fastMode &&
-        (!trend || period !== 'regular');
-      if (needsHistoricalHydration || needsLiveHydration) {
-        await hydrateIndexMinuteSeries(
-          indexKey,
-          period === 'full' ? currentSession : period,
-          shouldHydrateHistorical ? 16 : 8
-        );
-      } else if (shouldHydrateHistorical && fastMode) {
-        hydrateIndexMinuteSeries(
-          indexKey,
-          period === 'full' ? currentSession : period,
-          16
-        ).catch((err) => {
-          console.error(
-            `${indexKey.toUpperCase()} ${period} 后台分钟回填失败。`,
-            err.message
-          );
-        });
-      }
-      let historicalRegularFallback = null;
-      if (viewingHistorical && period === 'regular' && !trend) {
-        const fallbackTask = getHistoricalIndexFallbackPayload(
-          indexKey,
-          'regular',
-          1
-        );
-        if (fastMode) {
-          fallbackTask.catch((err) => {
-            console.error(
-              `${indexKey.toUpperCase()} 历史盘中后台回填失败。`,
-              err.message
-            );
-          });
-        } else {
-          try {
-            historicalRegularFallback = await fallbackTask;
-          } catch (err) {
-            console.error(
-              `${indexKey.toUpperCase()} 历史盘中缓存读取失败。`,
-              err.message
-            );
-          }
-        }
-      }
-      let regularSourceRows =
-        historicalRegularFallback?.rows?.length
-          ? historicalRegularFallback.rows
-          : trend
-            ? trend.rows
-            : [];
-      const latestDataTs = regularSourceRows[regularSourceRows.length - 1]?.ts;
-      const referenceTs =
-        viewingHistorical
-          ? effectiveReferenceTs
-          : period === 'full' ||
-              period === currentSession ||
-              isUsMarketTradingDay(requestEt)
-            ? requestNow
-          : Number.isFinite(latestDataTs)
-            ? latestDataTs
-            : requestNow;
+      const referenceTs = viewingHistorical ? effectiveReferenceTs : requestNow;
       const bounds = sessionBounds(period, referenceTs);
-      const sessionsToFill =
-        period === 'full'
-          ? ['overnight', 'pre', 'post']
-          : viewingHistorical && period !== 'regular'
-            ? [period]
-            : [];
-      const missingSessions = sessionsToFill.filter(
-        (sessionPeriod) =>
-          !periodHasWalkedMinutes(
-            indexKey,
-            sessionPeriod,
-            period === 'full' ? sessionBounds(sessionPeriod, referenceTs) : bounds
-          )
-      );
-      if (missingSessions.length && (await isOpenDListening())) {
-        await Promise.race([
-          Promise.all(
-            missingSessions.map((sessionPeriod) =>
-              hydrateIndexMinuteSeries(
-                indexKey,
-                sessionPeriod,
-                fastMode ? 4 : 6,
-                referenceTs
-              ).catch(() => {})
-            )
-          ),
-          new Promise((resolve) => setTimeout(resolve, fastMode ? 4000 : 9000))
-        ]);
-      }
-      if (!regularSourceRows.length && (period === 'regular' || period === 'full')) {
-        regularSourceRows = buildSyntheticIndexSeries(
-          indexKey,
-          'regular',
-          preClose,
-          false,
-          null,
-          period === 'full' ? sessionBounds('regular', referenceTs) : bounds
-        );
-      }
-      const historicalRegularClose =
-        viewingHistorical && regularSourceRows.length
-          ? regularSourceRows[regularSourceRows.length - 1].close
-          : null;
-      const currentRegularClose = regularSourceRows.length
-        ? regularSourceRows[regularSourceRows.length - 1].close
-        : null;
-      const regularBaseline = Number.isFinite(historicalRegularClose)
-        ? historicalRegularClose
-        : currentRegularClose;
-      const periodBaseline =
-        period === 'post' && Number.isFinite(regularBaseline)
-          ? regularBaseline
-          : preClose;
-      const periodSourceRows =
-        period === 'regular' || period === 'full'
-          ? regularSourceRows
-          : buildSyntheticIndexSeries(
-              indexKey,
-              period,
-              periodBaseline,
-              period === 'post' || (viewingHistorical && period === 'pre'),
-              null,
-              bounds
-            );
-      let rows = [];
-      let source =
-        historicalRegularFallback?.source ||
-        trend?.source ||
-        '富途成分股加权合成';
-      let estimatedMode = Boolean(historicalRegularFallback?.rows?.length);
-      let estimatedCoverage = historicalRegularFallback?.estimatedCoverage || 0;
-      const regularRows = mergeIndexSeries([regularSourceRows], bounds);
-      if (period === 'regular' || period === 'full') {
-        if (period === 'regular') {
-          const syntheticRegular = buildSyntheticIndexSeries(
-            indexKey,
-            'regular',
-            preClose,
-            false,
-            null,
-            bounds
-          );
-          rows = mergeIndexSeries([syntheticRegular, regularRows], bounds);
-          if (historicalRegularFallback?.rows?.length) {
-            source = `${historicalRegularFallback.source} · 历史分钟兜底`;
-          }
-        } else {
-          const regularWindow = sessionBounds('regular', referenceTs);
-          const overnightWindow = sessionBounds('overnight', referenceTs);
-          const preWindow = sessionBounds('pre', referenceTs);
-          const postWindow = sessionBounds('post', referenceTs);
-          const postBaseline = Number.isFinite(historicalRegularClose)
-            ? historicalRegularClose
-            : preClose;
-          const overnightRows = combineSessionFragment(
-            indexKey,
-            'overnight',
-            overnightWindow,
-            preClose,
-            false,
-            []
-          );
-          const preRows = combineSessionFragment(
-            indexKey,
-            'pre',
-            preWindow,
-            preClose,
-            viewingHistorical,
-            []
-          );
-          const regularFragment = combineSessionFragment(
-            indexKey,
-            'regular',
-            regularWindow,
-            preClose,
-            false,
-            regularRows
-          );
-          const postRows = combineSessionFragment(
-            indexKey,
-            'post',
-            postWindow,
-            postBaseline,
-            viewingHistorical,
-            []
-          );
-          rememberSessionSeries(indexKey, 'overnight', overnightWindow, overnightRows);
-          rememberSessionSeries(indexKey, 'pre', preWindow, preRows);
-          rememberSessionSeries(indexKey, 'regular', regularWindow, regularFragment);
-          rememberSessionSeries(indexKey, 'post', postWindow, postRows);
-          rows = mergeIndexSeries(
-            [overnightRows, preRows, regularFragment, postRows],
-            bounds
-          );
-          const extendedCount =
-            overnightRows.length + preRows.length + postRows.length;
-          estimatedMode = extendedCount > 1;
-          estimatedCoverage = extendedCount ? 1 : 0;
-          const regularLabel =
-            trend?.source || (regularSourceRows.length ? '成分股分钟' : '指数行情');
-          source = extendedCount
-            ? `完整分时合并 + ${regularLabel}`
-            : trend
-              ? `富途成分股 + ${trend.source || '指数行情'}`
-              : '富途成分股加权合成';
-        }
-      } else {
-        const estimated = getEstimatedIndexSeries(indexKey, period, bounds);
-        const syntheticRows = mergeIndexSeries([periodSourceRows], bounds);
-        const syntheticUseful = hasUsefulSyntheticSeries(syntheticRows, bounds);
-        if (syntheticUseful) {
-          rows = mergeIndexSeries([estimated.rows, syntheticRows], bounds);
-          estimatedMode = true;
-          const members = contexts[indexKey]?.constituents || [];
-          let totalWeight = 0;
-          let coveredWeight = 0;
-          for (const item of members) {
-            const stock = contexts[indexKey]?.store?.[item.symbol];
-            const weight = indexCandidateWeight(indexKey, item, stock);
-            totalWeight += weight;
-            if (collectStockMinutePoints(stock, period).length > 1) coveredWeight += weight;
-          }
-          estimatedCoverage = totalWeight ? coveredWeight / totalWeight : 0;
-          source = '成分股真实分钟走势加权合成';
-        } else if (hasUsefulEstimatedSeries(estimated, bounds)) {
-          rows = mergeIndexSeries([syntheticRows, estimated.rows], bounds);
-          estimatedMode = true;
-          estimatedCoverage = estimated.coverage;
-          source = estimated.source;
-        } else {
-          rows = mergeIndexSeries([estimated.rows, syntheticRows], bounds);
-          source =
-            period === currentSession
-              ? '成分股加权形态估算'
-              : baseline?.stale
-                ? '成分股加权 + 指数快照缓存'
-                : baseline
-                  ? '成分股加权 + 东方财富指数快照'
-                  : '成分股加权合成';
-        }
-      }
-      if (
-        viewingHistorical &&
-        (period === 'pre' || period === 'post') &&
-        rows.length < 4
-      ) {
-        const shape = buildFallbackShape(indexKey, bounds);
-        const endPrice = estimatePeriodPrice(indexKey, period, periodBaseline);
-        const baselinePrice = Number(periodBaseline);
-        const shapeMoves =
-          Number.isFinite(endPrice) &&
-          (!Number.isFinite(baselinePrice) ||
-            Math.abs(endPrice - baselinePrice) >
-              Math.max(0.05, Math.abs(baselinePrice) * 0.0001));
-        if (shape?.length && shapeMoves) {
-          rows = shape.map((sample) => {
-            const close =
-              periodBaseline + (endPrice - periodBaseline) * sample.ratio;
-            return {
-              time: formatEtTimestamp(sample.timestamp),
-              ts: sample.timestamp,
-              open: close,
-              high: close,
-              low: close,
-              close,
-              volume: null
-            };
-          });
-          source = `${source} · 形态估算`;
-        }
-      }
-      if (!rows.length && viewingHistorical) {
-        const fallbackTask = getHistoricalIndexFallbackPayload(indexKey, period, 1);
-        if (fastMode) {
-          fallbackTask.catch((err) => {
-            console.error(
-              `${indexKey.toUpperCase()} ${period} 历史分钟后台兜底失败。`,
-              err.message
-            );
-          });
-        } else {
-          try {
-            const fallbackPayload = await fallbackTask;
-            if (fallbackPayload?.ok && fallbackPayload.rows?.length) {
-              rows = fallbackPayload.rows;
-              source = `${fallbackPayload.source} · 历史分钟兜底`;
-              estimatedMode = true;
-              estimatedCoverage = fallbackPayload.estimatedCoverage || 0;
-            }
-          } catch (err) {
-            console.error(
-              `${indexKey.toUpperCase()} ${period} 历史分钟兜底失败。`,
-              err.message
-            );
-          }
-        }
-      }
-      rows = ensureSeriesStart(rows, bounds, preClose ?? rows[0]?.close);
-      rows = trimArtificialSessionBaseline(rows, period, bounds, preClose);
-      if (period === 'post' && Number.isFinite(periodBaseline) && rows.length) {
-        rows[0] = {
-          ...rows[0],
-          open: periodBaseline,
-          high: periodBaseline,
-          low: periodBaseline,
-          close: periodBaseline
-        };
-      }
-      if (period === 'full') {
-        const carried = ['overnight', 'pre', 'regular', 'post'].flatMap((sessionPeriod) =>
-          readSessionSeries(indexKey, sessionPeriod, sessionBounds(sessionPeriod, referenceTs))
-        );
-        rows = mergeIndexSeries([carried, rows], bounds);
-      }
-      rows = rememberSessionSeries(indexKey, period, bounds, rows);
-      const realPointCount = rows.filter(
-        (row) => row && !row.syntheticBaseline && Number.isFinite(row.close)
-      ).length;
-      const hydrationStillRunning = ['overnight', 'pre', 'regular', 'post'].some(
-        (sessionPeriod) =>
-          (period === 'full' || sessionPeriod === period) &&
-          indexMinuteHydration.has(`${indexKey}:${sessionPeriod}`)
-      );
-      const partialSeries =
-        seriesStartsLate(rows, bounds) ||
-        (viewingHistorical && hydrationStillRunning && realPointCount < 2);
+      const resolved = await resolveIndexChartSeries({
+        indexKey,
+        period,
+        bounds,
+        referenceTs,
+        preClose,
+        viewingHistorical
+      });
+      let rows = resolved.rows;
+      let source = resolved.source;
+      let estimatedMode = Boolean(resolved.estimated);
+      let estimatedCoverage = resolved.coverage;
+      const partialSeries = rows.length < 2;
       const last = rows[rows.length - 1];
       // 报价必须跟随当前所选时段的走势末点，否则夜盘/盘后会被常规盘快照价覆盖。
       const price = last?.close ?? baseline?.price ?? preClose;
@@ -6512,7 +6439,9 @@ const server = http.createServer(async (req, res) => {
       const firstRow = rows.find(
         (row) => Number.isFinite(row.open) && Number.isFinite(row.close)
       );
-      const officialTrend = trend?.source === 'Nasdaq 官方指数分时';
+      const officialTrend =
+        String(source || '').startsWith('富途 OpenD') ||
+        trend?.source === 'Nasdaq 官方指数分时';
       const averagePrice =
         (!officialTrend && !estimatedMode && !viewingHistorical
           ? overviewQuote?.averagePrice
@@ -6689,6 +6618,10 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     rolloverMinuteSeries,
     collectStockMinutePoints,
     buildSyntheticIndexSeries,
+    buildDirectConstituentIndexSeries,
+    normalizeOfficialIndexRows,
+    sliceRowsToBounds,
+    officialSeriesCovers,
     sessionBounds,
     indexSessionIsLive,
     mostRecentCompletedIndexPeriodReference,
