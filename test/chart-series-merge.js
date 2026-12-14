@@ -63,6 +63,17 @@ function testRolloverArchivesWalkedMinutes() {
 }
 
 function testHistoricalBoundsUseWalkedMinutes() {
+  // rememberSessionSeries 会清理 10 天前的缓存，固定时钟让这个用例不随实际日期失效。
+  const realNow = Date.now;
+  Date.now = () => Date.parse('2026-12-05T12:00:00Z');
+  try {
+    runHistoricalBoundsUseWalkedMinutes();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+function runHistoricalBoundsUseWalkedMinutes() {
   const fridayAfternoon = Date.parse('2026-12-04T20:00:00Z');
   const full = server.sessionBounds('full', fridayAfternoon);
   const overnight = server.sessionBounds('overnight', fridayAfternoon);
@@ -167,6 +178,38 @@ function testClosedDayReplaysLastSession() {
   }
 }
 
+// 周五、周六、周日晚 20:00 之后（ET）full 窗口不能落到没有夜盘的周末空档，
+// 否则只剩 20:00 一个点；必须继续展示最近完整交易日（周四夜盘到周五盘后）。
+function testFullWindowStaysOnLastTradingDayAfterPostEnd() {
+  const expected = server.sessionBounds('full', Date.parse('2026-12-11T15:00:00Z'));
+  assert.strictEqual(expected.start, Date.parse('2026-12-11T01:00:00Z'));
+  assert.strictEqual(expected.end, Date.parse('2026-12-12T01:00:00Z'));
+  const evenings = {
+    fridayLive: '2026-12-12T03:00:00Z',
+    saturdayEvening: '2026-12-13T03:00:00Z',
+    sundayEvening: '2026-12-14T03:00:00Z'
+  };
+  for (const [name, iso] of Object.entries(evenings)) {
+    const now = Date.parse(iso);
+    const reference = server.indexSessionIsLive('full', now)
+      ? now
+      : server.mostRecentCompletedIndexPeriodReference('full', now);
+    const bounds = server.sessionBounds('full', reference);
+    assert.deepStrictEqual(bounds, expected, name);
+    // 子时段窗口取自 full 窗口本身：夜盘是周四晚到周五凌晨，不是周五晚到周六凌晨。
+    const overnight = server.sessionBounds('overnight', bounds.end - 60_000);
+    assert.strictEqual(overnight.start, expected.start, name);
+    assert.strictEqual(overnight.end, Date.parse('2026-12-11T09:00:00Z'), name);
+  }
+  // 周日晚 20:00 起次日（周一）是交易日，live 的 full 窗口仍然切到当晚夜盘。
+  const mondayEarly = Date.parse('2026-12-14T06:00:00Z');
+  assert.strictEqual(server.indexSessionIsLive('full', mondayEarly), true);
+  assert.strictEqual(server.sessionBounds('full', mondayEarly).start, Date.parse('2026-12-14T01:00:00Z'));
+  // 周二晚 20:00 之后次日仍交易，窗口照旧切到当晚。
+  const tuesdayEvening = Date.parse('2026-12-09T02:00:00Z');
+  assert.strictEqual(server.sessionBounds('full', tuesdayEvening).start, Date.parse('2026-12-09T01:00:00Z'));
+}
+
 function testAssetCacheBustMatchesFiles() {
   const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
   for (const file of ['styles.css', 'app.js', 'zero-point-wave-avatar.png', 'ghs.png']) {
@@ -181,6 +224,7 @@ function testAssetCacheBustMatchesFiles() {
 
 testAssetCacheBustMatchesFiles();
 testClosedDayReplaysLastSession();
+testFullWindowStaysOnLastTradingDayAfterPostEnd();
 testMergeKeepsEarlierPath();
 testSeriesStartsLateIgnoresBaseline();
 testRolloverArchivesWalkedMinutes();
