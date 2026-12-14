@@ -1673,8 +1673,16 @@ function sessionBounds(period, referenceTimestamp) {
   const overnightStart = parts.minutes < clock.postEnd ? shiftDay(-1) : today;
   const overnightEnd = parts.minutes < clock.postEnd ? today : shiftDay(1);
   if (period === 'full') {
-    const fullStart = parts.minutes < clock.postEnd ? shiftDay(-1) : today;
-    const fullEnd = parts.minutes < clock.postEnd ? today : shiftDay(1);
+    // 盘后结束后只有次日仍是交易日才切到“当晚夜盘”窗口；周五、节前或周末晚上没有夜盘，
+    // 继续展示刚收盘的完整交易日，否则窗口落在周末空档，只剩一个 20:00 起点。
+    const tomorrow = shiftDay(1);
+    const tomorrowTrades = isUsMarketTradingDay({
+      ...tomorrow,
+      weekday: new Date(Date.UTC(tomorrow.year, tomorrow.month - 1, tomorrow.day)).getUTCDay()
+    });
+    const startsTonight = parts.minutes >= clock.postEnd && tomorrowTrades;
+    const fullStart = startsTonight ? today : shiftDay(-1);
+    const fullEnd = startsTonight ? shiftDay(1) : today;
     return {
       start: at(fullStart, Math.floor(clock.postEnd / 60), clock.postEnd % 60),
       end: at(fullEnd, Math.floor(clock.postEnd / 60), clock.postEnd % 60)
@@ -6266,6 +6274,9 @@ const server = http.createServer(async (req, res) => {
             ? latestDataTs
             : requestNow;
       const bounds = sessionBounds(period, referenceTs);
+      // full 的各子时段窗口必须取自 full 窗口本身；referenceTs 的钟点在盘后结束之后时，
+      // 夜盘窗口会落到下一晚（周五/周末是空档），丢掉整段前一晚夜盘。
+      const sessionRef = period === 'full' ? bounds.end - 60000 : referenceTs;
       const sessionsToFill =
         period === 'full'
           ? ['overnight', 'pre', 'post']
@@ -6277,7 +6288,7 @@ const server = http.createServer(async (req, res) => {
           !periodHasWalkedMinutes(
             indexKey,
             sessionPeriod,
-            period === 'full' ? sessionBounds(sessionPeriod, referenceTs) : bounds
+            period === 'full' ? sessionBounds(sessionPeriod, sessionRef) : bounds
           )
       );
       if (missingSessions.length && (await isOpenDListening())) {
@@ -6288,7 +6299,7 @@ const server = http.createServer(async (req, res) => {
                 indexKey,
                 sessionPeriod,
                 fastMode ? 4 : 6,
-                referenceTs
+                sessionRef
               ).catch(() => {})
             )
           ),
@@ -6302,7 +6313,7 @@ const server = http.createServer(async (req, res) => {
           preClose,
           false,
           null,
-          period === 'full' ? sessionBounds('regular', referenceTs) : bounds
+          period === 'full' ? sessionBounds('regular', sessionRef) : bounds
         );
       }
       const historicalRegularClose =
@@ -6353,10 +6364,10 @@ const server = http.createServer(async (req, res) => {
             source = `${historicalRegularFallback.source} · 历史分钟兜底`;
           }
         } else {
-          const regularWindow = sessionBounds('regular', referenceTs);
-          const overnightWindow = sessionBounds('overnight', referenceTs);
-          const preWindow = sessionBounds('pre', referenceTs);
-          const postWindow = sessionBounds('post', referenceTs);
+          const regularWindow = sessionBounds('regular', sessionRef);
+          const overnightWindow = sessionBounds('overnight', sessionRef);
+          const preWindow = sessionBounds('pre', sessionRef);
+          const postWindow = sessionBounds('post', sessionRef);
           const postBaseline = Number.isFinite(historicalRegularClose)
             ? historicalRegularClose
             : preClose;
@@ -6516,7 +6527,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (period === 'full') {
         const carried = ['overnight', 'pre', 'regular', 'post'].flatMap((sessionPeriod) =>
-          readSessionSeries(indexKey, sessionPeriod, sessionBounds(sessionPeriod, referenceTs))
+          readSessionSeries(indexKey, sessionPeriod, sessionBounds(sessionPeriod, sessionRef))
         );
         rows = mergeIndexSeries([carried, rows], bounds);
       }
