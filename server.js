@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const net = require('net');
 const zlib = require('zlib');
+const stream = require('stream');
 const { execFile, spawn } = require('child_process');
 
 const ROOT = __dirname;
@@ -788,6 +789,7 @@ function loadStore(file) {
 let minuteSnapshotLoaded = false;
 let minuteSnapshot = { indexes: {} };
 let minutePersistTimestamp = 0;
+const MINUTE_PERSIST_MS = Number(process.env.MINUTE_PERSIST_MS || 120000);
 let minutePersistInFlight = false;
 
 function loadMinuteSnapshots() {
@@ -824,6 +826,8 @@ function hydrateStoreMinutes(indexKey, store) {
       stock.minuteHistory[entry.tradeDate] = entry.minutes;
     }
   }
+  // 已经合并进 store，释放这份解析结果，避免它和 store 里被淘汰的旧日期一起常驻内存。
+  delete minuteSnapshot.indexes[indexKey];
 }
 
 function cleanMinuteBucket(bucket) {
@@ -871,38 +875,66 @@ function buildMinuteSnapshot() {
   return payload;
 }
 
+// 逐个标的生成 JSON 分片并流式压缩写盘，避免一次性拼出 100MB+ 的字符串和 Buffer。
+function* minuteSnapshotChunks() {
+  yield `{"version":2,"updatedAt":${JSON.stringify(new Date().toISOString())},"indexes":{`;
+  let firstIndex = true;
+  for (const indexKey of INDEX_KEYS) {
+    const source = contexts[indexKey]?.store || {};
+    yield `${firstIndex ? '' : ','}${JSON.stringify(indexKey)}:{`;
+    firstIndex = false;
+    let firstSymbol = true;
+    for (const [symbol, stock] of Object.entries(source)) {
+      const minutes = cleanMinuteBucket(stock?.minutes);
+      const minuteHistory = {};
+      for (const [tradeDate, bucket] of Object.entries(stock?.minuteHistory || {})) {
+        const cleaned = cleanMinuteBucket(bucket);
+        if (cleaned) minuteHistory[tradeDate] = cleaned;
+      }
+      if (!minutes && !Object.keys(minuteHistory).length) continue;
+      const entry = {
+        tradeDate: stock.tradeDate || null,
+        minutes: minutes || undefined,
+        minuteHistory: Object.keys(minuteHistory).length ? minuteHistory : undefined
+      };
+      yield `${firstSymbol ? '' : ','}${JSON.stringify(symbol)}:${JSON.stringify(entry)}`;
+      firstSymbol = false;
+    }
+    yield '}';
+  }
+  yield '}}';
+}
+
 function persistMinuteSnapshots() {
-  if (minutePersistInFlight) return;
+  if (minutePersistInFlight || !contexts) return;
   const now = Date.now();
-  if (now - minutePersistTimestamp < 30000) return;
+  if (now - minutePersistTimestamp < MINUTE_PERSIST_MS) return;
   minutePersistTimestamp = now;
   minutePersistInFlight = true;
   try {
     ensureDirs();
-    const payload = buildMinuteSnapshot();
-    zlib.gzip(Buffer.from(JSON.stringify(payload)), { level: 6 }, (err, compressed) => {
-      if (err) {
-        minutePersistInFlight = false;
-        console.error('压缩分钟线缓存失败。', err.message);
-        return;
-      }
-      const tempFile = `${MINUTE_SNAPSHOT_FILE}.tmp`;
-      fs.writeFile(tempFile, compressed, (writeError) => {
-        if (writeError) {
-          minutePersistInFlight = false;
-          console.error('写入分钟线缓存失败。', writeError.message);
-          return;
-        }
-        fs.rename(tempFile, MINUTE_SNAPSHOT_FILE, (renameError) => {
-          minutePersistInFlight = false;
-          if (renameError) console.error('替换分钟线缓存失败。', renameError.message);
-        });
-      });
-    });
   } catch (err) {
     minutePersistInFlight = false;
     console.error('生成分钟线缓存失败。', err.message);
+    return;
   }
+  const tempFile = `${MINUTE_SNAPSHOT_FILE}.tmp`;
+  stream.pipeline(
+    stream.Readable.from(minuteSnapshotChunks()),
+    zlib.createGzip({ level: 6 }),
+    fs.createWriteStream(tempFile),
+    (err) => {
+      if (err) {
+        minutePersistInFlight = false;
+        console.error('写入分钟线缓存失败。', err.message);
+        return;
+      }
+      fs.rename(tempFile, MINUTE_SNAPSHOT_FILE, (renameError) => {
+        minutePersistInFlight = false;
+        if (renameError) console.error('替换分钟线缓存失败。', renameError.message);
+      });
+    }
+  );
 }
 
 function persistMinuteSnapshotsSync() {
