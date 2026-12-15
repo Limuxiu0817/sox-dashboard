@@ -584,7 +584,7 @@ body.dark .theme-icon.moon {
 }
 
 .index-range-amplitude strong {
-  color: var(--down);
+  color: var(--text);
 }
 
 .index-range-advances strong {
@@ -1566,7 +1566,7 @@ body.page-top10 .index-tabs {
     --bg: #0f1115;
     --surface: #151821;
     --text: #ffffff;
-    --muted: #6b6f78;
+    --muted: #84909c;
     --border: #2a2d35;
     --border-soft: #242831;
     --up: #00b42a;
@@ -1715,7 +1715,29 @@ body.page-top10 .index-tabs {
 
   .topbar .theme-button { right: 86px; }
   .topbar .repair-button { right: 48px; }
-  .topbar .phone-refresh { right: 12px; }
+  .topbar .phone-refresh { right: 9px; }
+
+  .topbar .repair-button::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+
+  .topbar .repair-button::after {
+    content: "修复";
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1;
+  }
+
+  .topbar .repair-button.repairing::after {
+    content: "检测中";
+    font-size: 9px;
+  }
 
   body.page-top10 .topbar .repair-button { display: none; }
   body.page-top10 .topbar .theme-button { right: 48px; }
@@ -1729,8 +1751,8 @@ body.page-top10 .index-tabs {
     flex: none;
   }
 
-  .topbar .repair-button .repair-icon-desktop { display: none; }
-  .topbar .repair-button .repair-icon-phone { display: block; }
+  .topbar .repair-button .repair-icon-desktop,
+  .topbar .repair-button .repair-icon-phone { display: none; }
 
   .topbar .phone-refresh svg {
     fill: none;
@@ -1778,8 +1800,11 @@ body.page-top10 .index-tabs {
 
   body:not(.dark) .phone-sep { color: #aab5c0; }
 
+  .phone-clock,
   #phoneEtTime,
   #phoneRefreshHint { white-space: nowrap; }
+
+  .phone-tz { margin-right: 4px; }
 
   .phone-session {
     flex: 0 0 auto;
@@ -1848,8 +1873,8 @@ body.page-top10 .index-tabs {
   .day-tab.active,
   .segment.active:hover,
   .day-tab.active:hover {
-    background: #1dbb82;
-    border-color: #37dfa0;
+    background: #0a7d52;
+    border-color: #0e9460;
     color: #ffffff;
     box-shadow: none;
   }
@@ -1918,7 +1943,7 @@ body.page-top10 .index-tabs {
     border: 0;
     border-radius: 10px;
     background: transparent;
-    color: #6b6f78;
+    color: var(--muted);
     font-size: 0;
     font-weight: 500;
     line-height: 36px;
@@ -1933,7 +1958,7 @@ body.page-top10 .index-tabs {
 
   .index-tab:hover {
     background: transparent;
-    color: #6b6f78;
+    color: var(--muted);
   }
 
   .index-tab.active,
@@ -1991,7 +2016,8 @@ body.page-top10 .index-tabs {
   .index-overview-title { display: none; }
 
   .index-mode-button {
-    position: static;
+    position: relative;
+    z-index: 2;
     grid-column: 2;
     grid-row: 1;
     justify-self: end;
@@ -2004,6 +2030,16 @@ body.page-top10 .index-tabs {
     color: var(--muted);
     font-size: 0;
     line-height: 16px;
+  }
+
+  .index-mode-button::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 52px;
+    height: 44px;
+    transform: translate(-50%, -50%);
   }
 
   .index-mode-button::after {
@@ -2095,8 +2131,10 @@ body.page-top10 .index-tabs {
   }
 
   .index-range b {
+    overflow: visible;
     font-size: 0;
     font-weight: 400;
+    text-overflow: unset;
   }
 
   .index-range b::after {
@@ -2108,8 +2146,8 @@ body.page-top10 .index-tabs {
   .index-range-low b::after { content: "最低"; }
   .index-range-preclose b::after { content: "昨收"; }
   .index-range-amplitude b::after { content: "振幅"; }
-  .index-range-year-high b::after { content: "历史最高"; }
-  .index-range-year-low b::after { content: "历史最低"; }
+  .index-range-year-high b::after { content: "52周最高"; }
+  .index-range-year-low b::after { content: "52周最低"; }
 
   .index-range strong {
     font-size: 11px;
@@ -2568,8 +2606,8 @@ body.page-top10 .index-tabs {
 
   .chart-tab.active,
   .chart-tab.active:hover {
-    border-color: #37dfa0;
-    background: #1dbb82;
+    border-color: #0e9460;
+    background: #0a7d52;
     color: #ffffff;
   }
 

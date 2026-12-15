@@ -426,7 +426,10 @@ function renderTable() {
       updateMetric(entry.cells.periods[key], stock[key], key === state.sortKey);
     });
     setText(entry.cells.liveValue, formatPrice(stock.full?.price));
-    entry.cells.price.className = `price-col live-${metricClass(stock.full?.changePct)}`;
+    const displayedChange = PERIOD_KEYS.includes(state.sortKey)
+      ? stock[state.sortKey]?.changePct
+      : stock.full?.changePct;
+    entry.cells.price.className = `price-col live-${metricClass(displayedChange)}`;
     const timeLabel =
       state.sortKey === 'marketCap'
         ? stock.full?.label || '--'
