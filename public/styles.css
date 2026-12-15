@@ -1728,7 +1728,7 @@ body.page-top10 .index-tabs {
   }
 
   .topbar .repair-button::after {
-    content: "修复";
+    content: "补线";
     font-size: 11px;
     font-weight: 650;
     line-height: 1;
@@ -2628,4 +2628,23 @@ body.page-top10 .index-tabs {
   }
 
   .legend-item b { color: #ff9f0a; }
+}
+
+.index-range strong.is-empty,
+.index-overview-quote strong.is-empty,
+.index-overview-change .is-empty,
+.summary-item strong.is-empty,
+.summary-cap strong.is-empty,
+.modal-price.is-empty,
+.modal-change.is-empty,
+.modal-change-value.is-empty,
+.legend-item b.is-empty,
+td.price-col .live-value.is-empty,
+.metric .chg.is-empty,
+.ai-sector-level.is-empty,
+.ai-sector-top .is-empty,
+.ai-sector-member .is-empty,
+.ai-sector-legend-item .is-empty,
+#indexChartPrice.is-empty {
+  color: var(--muted);
 }
