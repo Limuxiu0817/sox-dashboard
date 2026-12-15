@@ -4713,7 +4713,27 @@ function multiDayRowInPeriod(timestamp, period, market) {
   return false;
 }
 
+// 全天的一个交易日从夜盘开盘（前一晚 20:00）到盘后收盘（当天 20:00）。
+// 20:00 及之后属于下一交易日的夜盘；次日不交易时（周五、节前）这段不归入任何一天。
+function multiDaySessionDateKey(timestamp, market) {
+  const parts = multiDayParts(timestamp, market);
+  if (!parts) return null;
+  if (market === 'HK') {
+    if (parts.weekday === 0 || parts.weekday === 6) return null;
+    return formatDateParts(parts);
+  }
+  const clock = usSessionClock(parts);
+  if (parts.minutes >= clock.postEnd) {
+    const next = shiftEtCalendarDay(parts, 1);
+    if (!isUsMarketTradingDay(next)) return null;
+    return formatDateParts(next);
+  }
+  if (!isUsMarketTradingDay(parts)) return null;
+  return formatDateParts(parts);
+}
+
 function multiDayDateKey(timestamp, period, market) {
+  if (period === 'full' && market !== 'HK') return multiDaySessionDateKey(timestamp, market);
   const parts = multiDayParts(timestamp, market);
   if (!isUsMarketTradingDay(parts) && market !== 'HK') return null;
   if (market === 'HK' && (parts.weekday === 0 || parts.weekday === 6)) return null;
@@ -4723,13 +4743,82 @@ function multiDayDateKey(timestamp, period, market) {
   return formatDateParts(parts);
 }
 
-function selectMultiDayRows(rows, period, days, market = 'US') {
+function periodSessionEndTs(dayKey, period, market = 'US') {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayKey || ''));
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (market === 'HK') return hkWallToEpoch(year, month, day, 16, 0);
+  const parts = {
+    year,
+    month,
+    day,
+    weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay()
+  };
+  const clock = usSessionClock(parts);
+  if (period === 'pre') return etWallToEpoch(year, month, day, 9, 30);
+  if (period === 'regular') {
+    return etWallToEpoch(
+      year,
+      month,
+      day,
+      Math.floor(clock.regularEnd / 60),
+      clock.regularEnd % 60
+    );
+  }
+  if (period === 'overnight') {
+    const next = new Date(Date.UTC(year, month - 1, day + 1));
+    return etWallToEpoch(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 4, 0);
+  }
+  return etWallToEpoch(
+    year,
+    month,
+    day,
+    Math.floor(clock.postEnd / 60),
+    clock.postEnd % 60
+  );
+}
+
+// 多日线只画已经走完的时段。当前 full/盘前/盘中/盘后/夜盘窗口还没收完时，
+// 右端停在上一窗口的结束时刻；窗口已经结束（例如周五 20:00 之后没有夜盘）则保留到该窗口结束。
+function overnightWindowOpen(now = Date.now()) {
+  const bounds = sessionBounds('overnight', now);
+  if (!Number.isFinite(bounds?.end) || bounds.end <= now) return false;
+  return isUsMarketTradingDay(getEtParts(new Date(bounds.end - 60000)));
+}
+
+function multiDayHistoryCutoff(period, market = 'US', now = Date.now()) {
+  if (market === 'HK') {
+    const parts = getHkParts(new Date(now));
+    const sessionOpen = parts.weekday >= 1 && parts.weekday <= 5 && parts.minutes < 16 * 60;
+    if (!sessionOpen) return Number.POSITIVE_INFINITY;
+    return hkWallToEpoch(parts.year, parts.month, parts.day, 0, 0);
+  }
+  const bounds = sessionBounds(period, now);
+  if (Number.isFinite(bounds?.end) && bounds.end <= now) return bounds.end;
+  if (Number.isFinite(bounds?.start)) return bounds.start;
+  return now;
+}
+
+function rowInOpenOvernight(row, market, now) {
+  if (market === 'HK' || !overnightWindowOpen(now)) return false;
+  if (!Number.isFinite(row?.ts) || row.ts > now) return false;
+  const bounds = sessionBounds('overnight', now);
+  return row.ts >= bounds.start && multiDayRowInPeriod(row.ts, 'overnight', market);
+}
+
+function selectMultiDayRows(rows, period, days, market = 'US', now = Date.now()) {
+  const cutoff = multiDayHistoryCutoff(period, market, now);
   const accepted = (rows || [])
     .filter(
       (row) =>
         Number.isFinite(row.ts) &&
         Number.isFinite(row.close) &&
-        multiDayRowInPeriod(row.ts, period, market)
+        row.ts <= now &&
+        multiDayRowInPeriod(row.ts, period, market) &&
+        (row.ts < cutoff ||
+          (period === 'overnight' && rowInOpenOvernight(row, market, now)))
     )
     .map((row) => ({
       ...row,
@@ -4930,6 +5019,8 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
       const first = historyRows[0];
       const last = historyRows[historyRows.length - 1];
       const price = last.close;
+      const regularLevel = lastSessionRegularLevel(historyRows);
+      const quoteBase = Number.isFinite(regularLevel) ? regularLevel : base;
       const rangeHigh = Math.max(...values);
       const rangeLow = Math.min(...values);
       const yearRange = getCachedIndexYearRange(indexKey);
@@ -4941,11 +5032,11 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
         multiDay: true,
         rows: downsampleChartRows(historyRows, days >= 10 ? 1800 : 900),
         bounds: { start: first.ts, end: last.ts },
-        preClose: base,
-        previousRegularClose: base,
+        preClose: quoteBase,
+        previousRegularClose: quoteBase,
         price,
-        changePct: base ? ((price - base) / base) * 100 : null,
-        changeValue: base ? price - base : null,
+        changePct: quoteBase ? ((price - quoteBase) / quoteBase) * 100 : null,
+        changeValue: quoteBase ? price - quoteBase : null,
         openPrice: first.close,
         averagePrice: values.reduce((sum, value) => sum + value, 0) / values.length,
         rangeHigh,
@@ -4960,7 +5051,7 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
         yearRangeSource: yearRange?.source ?? null,
         yearRangeUpdatedAt: yearRange?.updatedAt ?? null,
         source: `富途成分股历史合成 · 基准 ${
-          Number.isFinite(base) ? base.toFixed(2) : '--'
+          Number.isFinite(quoteBase) ? quoteBase.toFixed(2) : '--'
         } · 最近${days}个交易日`,
         estimated: true,
         estimatedCoverage: history.members.length / (contexts[indexKey]?.constituents?.length || 1),
@@ -4999,7 +5090,12 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
   const first = rows[0];
   const last = rows[rows.length - 1];
   const price = last.close;
-  const changeValue = price - first.close;
+  // 涨跌相对指数昨收，不相对本窗口最左端。否则每加一天，涨跌幅会跟着左端一起变。
+  const baseline =
+    Number.isFinite(windowData.previousRegularClose) && windowData.previousRegularClose > 0
+      ? windowData.previousRegularClose
+      : price;
+  const changeValue = price - baseline;
   const rangeHigh = Math.max(...values);
   const rangeLow = Math.min(...values);
   const averagePrice = values.reduce((sum, value) => sum + value, 0) / values.length;
@@ -5012,10 +5108,10 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
     multiDay: true,
     rows,
     bounds: { start: first.ts, end: last.ts },
-    preClose: first.close,
-    previousRegularClose: first.close,
+    preClose: baseline,
+    previousRegularClose: baseline,
     price,
-    changePct: first.close ? (changeValue / first.close) * 100 : null,
+    changePct: baseline ? (changeValue / baseline) * 100 : null,
     changeValue,
     openPrice: first.close,
     averagePrice,
@@ -5066,8 +5162,12 @@ function mergeMultiDayPreferring(primaryRows, fallbackRows) {
   const primaryDays = new Set(
     (primaryRows || []).map((row) => row?.dayKey).filter(Boolean)
   );
+  const lastPrimaryDay = [...primaryDays].sort().at(-1) || '';
+  // 备用曲线只补左侧缺的交易日。比主曲线更新的日期属于还在走的 X，不能接到右端。
   const keptFallback = primaryDays.size
-    ? (fallbackRows || []).filter((row) => row?.dayKey && !primaryDays.has(row.dayKey))
+    ? (fallbackRows || []).filter(
+        (row) => row?.dayKey && !primaryDays.has(row.dayKey) && row.dayKey <= lastPrimaryDay
+      )
     : [];
   return mergeIndexSeries([keptFallback, primaryRows], null);
 }
@@ -5091,12 +5191,26 @@ function scheduleMultiDayUpgrade(indexKey, period, days, cacheKey) {
           mergeMultiDayPreferring(heavy.rows, current?.rows),
           days >= 10 ? 1800 : 900
         );
+        const last = merged[merged.length - 1];
+        const preClose = Number.isFinite(Number(heavy.previousRegularClose))
+          ? Number(heavy.previousRegularClose)
+          : Number(heavy.preClose);
+        const price = Number.isFinite(last?.close) ? last.close : heavy.price;
         const payload = {
           ...heavy,
           rows: merged,
           bounds: merged.length
             ? { start: merged[0].ts, end: merged[merged.length - 1].ts }
             : heavy.bounds,
+          price,
+          changeValue:
+            Number.isFinite(preClose) && Number.isFinite(price)
+              ? price - preClose
+              : heavy.changeValue,
+          changePct:
+            Number.isFinite(preClose) && preClose && Number.isFinite(price)
+              ? ((price - preClose) / preClose) * 100
+              : heavy.changePct,
           partial: false,
           stale: false
         };
@@ -5216,6 +5330,179 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
   return task;
 }
 
+function lastSessionRegularLevel(rows) {
+  const day = rows[rows.length - 1]?.dayKey;
+  let level = null;
+  for (const row of rows || []) {
+    if (row.dayKey !== day || !Number.isFinite(row.ts)) continue;
+    const parts = getEtParts(new Date(row.ts));
+    const clock = usSessionClock(parts);
+    if (parts.minutes >= 570 && parts.minutes <= clock.regularEnd) level = row.close;
+  }
+  return Number.isFinite(level) ? level : null;
+}
+
+function regularSessionClosePrice(rows) {
+  let price = null;
+  for (const row of rows || []) {
+    const parts = multiDayParts(row.ts, 'US');
+    if (!parts) continue;
+    const clock = usSessionClock(parts);
+    if (parts.minutes >= 570 && parts.minutes <= clock.regularEnd) price = row.close;
+  }
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+function weightedPriceReturn(basePrices, nextPrices, weights) {
+  let weighted = 0;
+  let totalWeight = 0;
+  for (const symbol of Object.keys(nextPrices)) {
+    const change = pct(basePrices[symbol], nextPrices[symbol]);
+    const weight = weights[symbol];
+    if (!Number.isFinite(change) || !weight) continue;
+    weighted += change * weight;
+    totalWeight += weight;
+  }
+  if (!totalWeight) return null;
+  return weighted / totalWeight;
+}
+
+// 指数常规盘收盘是已知的。全天其他时点按成分股相对该日常规盘收盘价的涨跌还原，
+// 所以夜盘开盘是夜盘那一笔的价格，盘后收盘是盘后最后一笔，而不是把整天起点钉在昨收上。
+function legacyRowKept(row, period, market, completedOnly, now) {
+  if (!Number.isFinite(row.ts) || row.ts > now) return false;
+  // 夜盘多日线要带着当晚还在走的那一截，右端停在最新一分钟，而不是上一夜的 04:00。
+  if (completedOnly && period === 'overnight' && rowInOpenOvernight(row, market, now)) return true;
+  const cutoff = multiDayHistoryCutoff(period, market, now);
+  if (!(row.ts < cutoff)) return false;
+  if (!completedOnly) return true;
+  const end = periodSessionEndTs(row.dayKey, period, market);
+  return Number.isFinite(end) && end <= cutoff;
+}
+
+function buildLegacyMultiDayComposite(prepared, days, anchor, period, completedOnly = false) {
+  const now = Date.now();
+  const dated = prepared.map((member) => ({
+    ...member,
+    rows: member.rows.filter((row) =>
+      legacyRowKept(row, period, member.market || 'US', completedOnly, now)
+    )
+  }));
+  const allDates = [...new Set(dated.flatMap((member) => member.rows.map((row) => row.dayKey)))].sort();
+  const dates = allDates.slice(-days);
+  const built = [];
+  for (const date of dates) {
+    const active = dated
+      .map((member) => ({ ...member, rows: member.rows.filter((row) => row.dayKey === date) }))
+      .filter((member) => member.rows.length);
+    const times = [...new Set(active.flatMap((member) => member.rows.map((row) => row.ts)))].sort(
+      (a, b) => a - b
+    );
+    const points = [];
+    for (const timestamp of times) {
+      let weighted = 0;
+      let totalWeight = 0;
+      for (const member of active) {
+        let point = null;
+        for (const row of member.rows) {
+          if (row.ts > timestamp) break;
+          point = row;
+        }
+        if (!point) point = member.rows[0];
+        const change = pct(member.rows[0].close, point.close);
+        if (!Number.isFinite(change) || !member.weight) continue;
+        weighted += change * member.weight;
+        totalWeight += member.weight;
+      }
+      if (!totalWeight) continue;
+      points.push({ timestamp, ret: weighted / totalWeight });
+    }
+    if (points.length) built.push({ date, points });
+  }
+  let nextStart = anchor;
+  const dayBases = new Array(built.length);
+  for (let index = built.length - 1; index >= 0; index -= 1) {
+    const factor = 1 + built[index].points[built[index].points.length - 1].ret / 100;
+    dayBases[index] =
+      index === built.length - 1
+        ? anchor
+        : factor > 0.000001
+          ? nextStart / factor
+          : nextStart;
+    nextStart = dayBases[index];
+  }
+  const result = [];
+  for (let index = 0; index < built.length; index += 1) {
+    for (const point of built[index].points) {
+      const close = dayBases[index] * (1 + point.ret / 100);
+      result.push({
+        dayKey: built[index].date,
+        time: formatEtTimestamp(point.timestamp),
+        ts: point.timestamp,
+        open: close,
+        high: close,
+        low: close,
+        close,
+        volume: null
+      });
+    }
+  }
+  return result;
+}
+
+function sessionIndexLevels(prepared, anchorDate, anchorRegularClose) {
+  const weights = {};
+  const regularCloses = {};
+  const barsByDay = new Map();
+  for (const member of prepared) {
+    if (!member.weight) continue;
+    weights[member.item.symbol] = member.weight;
+    for (const row of member.rows) {
+      if (!row.dayKey) continue;
+      if (!barsByDay.has(row.dayKey)) barsByDay.set(row.dayKey, new Map());
+      const dayBars = barsByDay.get(row.dayKey);
+      if (!dayBars.has(member.item.symbol)) dayBars.set(member.item.symbol, []);
+      dayBars.get(member.item.symbol).push(row);
+    }
+  }
+  for (const [day, bySymbol] of barsByDay) {
+    regularCloses[day] = {};
+    for (const [symbol, rows] of bySymbol) {
+      const price = regularSessionClosePrice(rows);
+      if (Number.isFinite(price)) regularCloses[day][symbol] = price;
+    }
+  }
+  const dates = Object.keys(regularCloses)
+    .filter((day) => Object.keys(regularCloses[day]).length)
+    .sort();
+  const indexRegular = {};
+  if (anchorDate && dates.includes(anchorDate) && Number.isFinite(anchorRegularClose)) {
+    indexRegular[anchorDate] = anchorRegularClose;
+  }
+  const link = (prevDay, nextDay) => {
+    const change = weightedPriceReturn(
+      regularCloses[prevDay],
+      regularCloses[nextDay],
+      weights
+    );
+    if (!Number.isFinite(change)) return null;
+    return 1 + change / 100;
+  };
+  for (let index = dates.indexOf(anchorDate); index >= 0 && index < dates.length - 1; index += 1) {
+    if (!Number.isFinite(indexRegular[dates[index]])) break;
+    const factor = link(dates[index], dates[index + 1]);
+    if (!(factor > 0.000001)) break;
+    indexRegular[dates[index + 1]] = indexRegular[dates[index]] * factor;
+  }
+  for (let index = dates.indexOf(anchorDate); index > 0; index -= 1) {
+    if (!Number.isFinite(indexRegular[dates[index]])) break;
+    const factor = link(dates[index - 1], dates[index]);
+    if (!(factor > 0.000001)) break;
+    indexRegular[dates[index - 1]] = indexRegular[dates[index]] / factor;
+  }
+  return { barsByDay, regularCloses, indexRegular, weights };
+}
+
 function buildAiHistoryComposite(
   members,
   historyMap,
@@ -5229,7 +5516,7 @@ function buildAiHistoryComposite(
   const prepared = members
     .map((item) => {
       const market = marketForSymbol(item.symbol);
-      const rows = preparedRows
+      const rows = (preparedRows
         ? preparedRows[item.symbol] || []
         : (historyMap[item.symbol] || [])
             .map((row) => ({
@@ -5247,7 +5534,10 @@ function buildAiHistoryComposite(
               dayKey: multiDayDateKey(row.ts, period, market)
             }))
             .filter((row) => row.dayKey)
-            .sort((a, b) => a.ts - b.ts);
+            .sort((a, b) => a.ts - b.ts)
+      )
+        .filter((row) => Number.isFinite(row.ts))
+        .sort((a, b) => a.ts - b.ts);
       return {
         item,
         market,
@@ -5258,53 +5548,62 @@ function buildAiHistoryComposite(
       };
     })
     .filter((member) => member.rows.length);
-  const allDates = [...new Set(prepared.flatMap((member) => member.rows.map((row) => row.dayKey)))].sort();
-  const dates = allDates.slice(-days);
-  let dayBase = Number.isFinite(startBase) && startBase > 0 ? startBase : 1000;
+  const anchor = Number.isFinite(startBase) && startBase > 0 ? startBase : 1000;
+  const usOnly = prepared.every((member) => member.market !== 'HK');
+  // 全天和盘中用常规盘收盘做锚。盘前、盘后、夜盘没有常规盘收盘价，按本时段自己的结束时刻取已完成的交易日。
+  if (!usOnly || (period !== 'full' && period !== 'regular')) {
+    return buildLegacyMultiDayComposite(prepared, days, anchor, period, usOnly && period !== 'full');
+  }
+  const anchorDate = mostRecentCompletedTradingDate();
+  const { barsByDay, regularCloses, indexRegular, weights } = sessionIndexLevels(
+    prepared,
+    anchorDate,
+    anchor
+  );
+  const cutoff = multiDayHistoryCutoff(period, 'US');
+  const completedDates = [...barsByDay.keys()]
+    .filter((day) => {
+      const end = periodSessionEndTs(day, period, 'US');
+      return Number.isFinite(end) && end <= cutoff && Number.isFinite(indexRegular[day]);
+    })
+    .sort();
+  // 今天是 X 时只保留到 X-1。多出来的一天加在左边。
+  const dates = completedDates.slice(-days);
   const result = [];
   for (const date of dates) {
-    const slots = [];
-    for (const member of prepared) {
-      const rows = member.rows.filter((row) => row.dayKey === date);
-      if (!rows.length) continue;
-      member._dayRows = rows;
-      for (const row of rows) slots.push(row.ts);
-    }
-    const times = [...new Set(slots)].sort((a, b) => a - b);
-    if (!times.length) continue;
-    let lastClose = dayBase;
+    const bySymbol = barsByDay.get(date);
+    const regPrices = regularCloses[date] || {};
+    const times = [
+      ...new Set(
+        [...bySymbol.values()].flatMap((rows) =>
+          rows.filter((row) => row.ts < cutoff).map((row) => row.ts)
+        )
+      )
+    ].sort((a, b) => a - b);
     for (const timestamp of times) {
-      let weighted = 0;
-      let totalWeight = 0;
-      for (const member of prepared) {
-        const rows = member._dayRows || [];
-        if (!rows.length) continue;
-        let point = null;
+      const prices = {};
+      for (const [symbol, rows] of bySymbol) {
+        let price = null;
         for (const row of rows) {
           if (row.ts > timestamp) break;
-          point = row;
+          if (row.ts < cutoff) price = row.close;
         }
-        if (!point) point = rows[0];
-        const change = pct(rows[0].close, point.close);
-        if (!Number.isFinite(change) || !member.weight) continue;
-        weighted += change * member.weight;
-        totalWeight += member.weight;
+        if (Number.isFinite(price)) prices[symbol] = price;
       }
-      if (!totalWeight) continue;
-      lastClose = dayBase * (1 + weighted / totalWeight / 100);
+      const change = weightedPriceReturn(regPrices, prices, weights);
+      if (!Number.isFinite(change)) continue;
+      const close = indexRegular[date] * (1 + change / 100);
       result.push({
         dayKey: date,
         time: formatEtTimestamp(timestamp),
         ts: timestamp,
-        open: lastClose,
-        high: lastClose,
-        low: lastClose,
-        close: lastClose,
+        open: close,
+        high: close,
+        low: close,
+        close,
         volume: null
       });
     }
-    dayBase = lastClose;
-    for (const member of prepared) delete member._dayRows;
   }
   return result;
 }
@@ -6737,6 +7036,9 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     mostRecentCompletedIndexPeriodReference,
     clearIndexCaches,
     mergeMultiDayPreferring,
+    buildAiHistoryComposite,
+    selectMultiDayRows,
+    multiDayHistoryCutoff,
     __setContexts(value) {
       contexts = value;
     },
