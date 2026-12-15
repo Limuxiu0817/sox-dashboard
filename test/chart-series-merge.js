@@ -327,63 +327,113 @@ function testMultiDayRightCloseStaysOnPreviousDay() {
   });
 }
 
-function testPostOverlayMatchesAfterHoursClose() {
-  const regularTs = Date.parse('2026-12-14T21:00:00Z');
-  const postTs = Date.parse('2026-12-15T00:59:00Z');
-  server.__setContexts({
-    sox: {
-      constituents: [
-        { symbol: 'AAA', public: true },
-        { symbol: 'BBB', public: true }
-      ],
-      store: {
-        AAA: {
-          prevClose: 100,
-          regular: { price: 100 },
-          marketCap: 1,
-          minutes: {
-            post: [
-              { timestamp: regularTs, price: 100, changePct: 0 },
-              { timestamp: postTs, price: 110, changePct: 10 }
-            ]
-          }
-        },
-        BBB: {
-          prevClose: 200,
-          regular: { price: 200 },
-          marketCap: 1,
-          minutes: {
-            post: [
-              { timestamp: regularTs, price: 200, changePct: 0 },
-              { timestamp: postTs, price: 220, changePct: 10 }
-            ]
-          }
-        }
-      }
-    }
-  });
-  const rows = [
-    {
-      dayKey: '2026-12-14',
-      ts: Date.parse('2026-12-14T01:00:00Z'),
-      close: 900,
-      time: '2026-12-13 20:00:00'
-    },
-    { dayKey: '2026-12-14', ts: regularTs, close: 1000, time: '2026-12-14 16:00:00' },
-    {
-      dayKey: '2026-12-14',
-      ts: Date.parse('2026-12-15T00:58:00Z'),
-      close: 1050,
-      time: '2026-12-14 19:58:00'
-    }
-  ];
-  const overlaid = server.overlayCompletedPostClose('sox', rows);
-  assert.strictEqual(overlaid[0].close, 900);
-  assert.strictEqual(overlaid[0].ts, rows[0].ts);
-  closeTo(overlaid.find((row) => row.ts === regularTs).close, 1000);
-  closeTo(overlaid[overlaid.length - 1].close, 1100);
-  assert.strictEqual(overlaid[overlaid.length - 1].ts, postTs);
-  assert.ok(overlaid.every((row) => row.close !== 1050));
+function composite(history, period, days, now, base = 1000) {
+  const members = [{ symbol: 'AAA' }, { symbol: 'BBB' }];
+  server.__setContexts({ sox: { store: {}, constituents: members } });
+  return withClock(now, () =>
+    server.buildAiHistoryComposite(members, history, period, days, true, 'sox', null, base)
+  );
+}
+
+function testOtherPeriodsKeepTheirOwnClose() {
+  const history = {
+    AAA: bars([
+      ['2026-12-10 04:05:00', 100],
+      ['2026-12-10 09:29:00', 110],
+      ['2026-12-10 10:00:00', 100],
+      ['2026-12-10 15:59:00', 100],
+      ['2026-12-10 16:01:00', 100],
+      ['2026-12-10 19:59:00', 110],
+      ['2026-12-10 22:00:00', 100],
+      ['2026-12-11 02:00:00', 100],
+      ['2026-12-11 04:05:00', 80],
+      ['2026-12-11 09:29:00', 88],
+      ['2026-12-11 10:00:00', 80],
+      ['2026-12-11 15:59:00', 80],
+      ['2026-12-11 16:01:00', 80],
+      ['2026-12-11 19:59:00', 88],
+      ['2026-12-11 22:00:00', 80],
+      ['2026-12-12 02:00:00', 80],
+      ['2026-12-14 04:05:00', 100],
+      ['2026-12-14 09:29:00', 110],
+      ['2026-12-14 10:00:00', 100],
+      ['2026-12-14 15:59:00', 120],
+      ['2026-12-14 16:01:00', 120],
+      ['2026-12-14 19:59:00', 132],
+      ['2026-12-14 22:00:00', 120],
+      ['2026-12-14 23:31:00', 132]
+    ]),
+    BBB: bars([
+      ['2026-12-10 04:05:00', 200],
+      ['2026-12-10 09:29:00', 220],
+      ['2026-12-10 10:00:00', 200],
+      ['2026-12-10 15:59:00', 200],
+      ['2026-12-10 16:01:00', 200],
+      ['2026-12-10 19:59:00', 220],
+      ['2026-12-10 22:00:00', 200],
+      ['2026-12-11 02:00:00', 200],
+      ['2026-12-11 04:05:00', 160],
+      ['2026-12-11 09:29:00', 176],
+      ['2026-12-11 10:00:00', 160],
+      ['2026-12-11 15:59:00', 160],
+      ['2026-12-11 16:01:00', 160],
+      ['2026-12-11 19:59:00', 176],
+      ['2026-12-11 22:00:00', 160],
+      ['2026-12-12 02:00:00', 160],
+      ['2026-12-14 04:05:00', 200],
+      ['2026-12-14 09:29:00', 220],
+      ['2026-12-14 10:00:00', 200],
+      ['2026-12-14 15:59:00', 240],
+      ['2026-12-14 16:01:00', 240],
+      ['2026-12-14 19:59:00', 264],
+      ['2026-12-14 22:00:00', 240],
+      ['2026-12-14 23:31:00', 264]
+    ])
+  };
+  const evening = Date.parse('2026-12-15T02:00:00Z'); // Monday 21:00 ET
+  const afterClose = Date.parse('2026-12-14T22:00:00Z'); // Monday 17:00 ET
+  const tuesdayMorning = Date.parse('2026-12-15T15:00:00Z'); // Tuesday 10:00 ET
+  const duringRegular = Date.parse('2026-12-14T16:00:00Z'); // Monday 11:00 ET
+
+  const pre2 = composite(history, 'pre', 2, evening);
+  const pre5 = composite(history, 'pre', 5, evening);
+  assert.ok(pre2.length > 0, 'pre multi-day is empty');
+  assert.strictEqual(pre2[pre2.length - 1].time, '2026-12-14 09:29:00');
+  assert.strictEqual(pre5[pre5.length - 1].time, pre2[pre2.length - 1].time);
+  closeTo(pre5[pre5.length - 1].close, pre2[pre2.length - 1].close);
+  assert.deepStrictEqual(
+    [...new Set(pre2.map((row) => row.dayKey))],
+    ['2026-12-11', '2026-12-14']
+  );
+
+  const regularEvening = composite(history, 'regular', 2, evening, 8886.08);
+  const regularFive = composite(history, 'regular', 5, evening, 8886.08);
+  assert.strictEqual(regularEvening[regularEvening.length - 1].time, '2026-12-14 15:59:00');
+  closeTo(regularEvening[regularEvening.length - 1].close, 8886.08);
+  closeTo(regularFive[regularFive.length - 1].close, regularEvening[regularEvening.length - 1].close);
+  assert.ok(regularEvening.every((row) => !row.time.includes('19:')));
+
+  const regularAfternoon = composite(history, 'regular', 2, afterClose, 8886.08);
+  assert.strictEqual(regularAfternoon[regularAfternoon.length - 1].time, '2026-12-14 15:59:00');
+  closeTo(regularAfternoon[regularAfternoon.length - 1].close, 8886.08);
+
+  const regularLive = composite(history, 'regular', 2, duringRegular, 800);
+  assert.strictEqual(regularLive[regularLive.length - 1].dayKey, '2026-12-11');
+  assert.ok(!regularLive.some((row) => row.dayKey === '2026-12-14'));
+
+  const post2 = composite(history, 'post', 2, evening);
+  const post5 = composite(history, 'post', 5, evening);
+  assert.ok(post2.length > 0, 'post multi-day is empty');
+  assert.strictEqual(post2[post2.length - 1].time, '2026-12-14 19:59:00');
+  closeTo(post5[post5.length - 1].close, post2[post2.length - 1].close);
+  assert.ok(post2.every((row) => row.time >= '2026-12-11 16:00:00'));
+
+  const overnight2 = composite(history, 'overnight', 2, tuesdayMorning);
+  const overnight5 = composite(history, 'overnight', 5, tuesdayMorning);
+  assert.ok(overnight2.length > 0, 'overnight multi-day is empty');
+  assert.strictEqual(overnight2[overnight2.length - 1].time, '2026-12-14 23:31:00');
+  closeTo(overnight5[overnight5.length - 1].close, overnight2[overnight2.length - 1].close);
+  assert.ok(overnight2.every((row) => row.time < '2026-12-15'));
 }
 
 function testSelectMultiDayRowsDropsOpenSession() {
@@ -433,5 +483,5 @@ testHistoricalBoundsUseWalkedMinutes();
 testMultiDayMergeKeepsMissingDays();
 testMultiDayRightCloseStaysOnPreviousDay();
 testSelectMultiDayRowsDropsOpenSession();
-testPostOverlayMatchesAfterHoursClose();
+testOtherPeriodsKeepTheirOwnClose();
 console.log('chart series merge tests passed');

@@ -4743,7 +4743,7 @@ function multiDayDateKey(timestamp, period, market) {
   return formatDateParts(parts);
 }
 
-function sessionDayEndTs(dayKey, market = 'US') {
+function periodSessionEndTs(dayKey, period, market = 'US') {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayKey || ''));
   if (!match) return null;
   const year = Number(match[1]);
@@ -4757,6 +4757,20 @@ function sessionDayEndTs(dayKey, market = 'US') {
     weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay()
   };
   const clock = usSessionClock(parts);
+  if (period === 'pre') return etWallToEpoch(year, month, day, 9, 30);
+  if (period === 'regular') {
+    return etWallToEpoch(
+      year,
+      month,
+      day,
+      Math.floor(clock.regularEnd / 60),
+      clock.regularEnd % 60
+    );
+  }
+  if (period === 'overnight') {
+    const next = new Date(Date.UTC(year, month - 1, day + 1));
+    return etWallToEpoch(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 4, 0);
+  }
   return etWallToEpoch(
     year,
     month,
@@ -4986,12 +5000,11 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
       base
     );
     if (historyRows.length) {
-      const alignedRows = overlayCompletedPostClose(indexKey, historyRows);
-      const values = alignedRows.map((row) => row.close);
-      const first = alignedRows[0];
-      const last = alignedRows[alignedRows.length - 1];
+      const values = historyRows.map((row) => row.close);
+      const first = historyRows[0];
+      const last = historyRows[historyRows.length - 1];
       const price = last.close;
-      const regularLevel = lastSessionRegularLevel(alignedRows);
+      const regularLevel = lastSessionRegularLevel(historyRows);
       const quoteBase = Number.isFinite(regularLevel) ? regularLevel : base;
       const rangeHigh = Math.max(...values);
       const rangeLow = Math.min(...values);
@@ -5002,7 +5015,7 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
         period,
         days,
         multiDay: true,
-        rows: downsampleChartRows(alignedRows, days >= 10 ? 1800 : 900),
+        rows: downsampleChartRows(historyRows, days >= 10 ? 1800 : 900),
         bounds: { start: first.ts, end: last.ts },
         preClose: quoteBase,
         previousRegularClose: quoteBase,
@@ -5302,43 +5315,6 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
   return task;
 }
 
-function overlayCompletedPostClose(indexKey, rows) {
-  if (!Array.isArray(rows) || rows.length < 2 || !contexts?.[indexKey]?.constituents) return rows;
-  const lastDay = rows[rows.length - 1]?.dayKey;
-  const end = sessionDayEndTs(lastDay, 'US');
-  const regularLevel = lastSessionRegularLevel(rows);
-  if (!lastDay || !Number.isFinite(end) || !Number.isFinite(regularLevel)) return rows;
-  const postWindow = sessionBounds('post', end - 60000);
-  const postRows = buildSyntheticIndexSeries(
-    indexKey,
-    'post',
-    regularLevel,
-    true,
-    null,
-    postWindow
-  );
-  if (!Array.isArray(postRows) || postRows.length < 2) return rows;
-  const tail = postRows
-    .filter(
-      (row) =>
-        Number.isFinite(row.ts) &&
-        Number.isFinite(row.close) &&
-        row.ts >= postWindow.start &&
-        row.ts < postWindow.end
-    )
-    .map((row) => ({ ...row, dayKey: lastDay }));
-  if (tail.length < 2) return rows;
-  tail[0] = {
-    ...tail[0],
-    open: regularLevel,
-    high: regularLevel,
-    low: regularLevel,
-    close: regularLevel
-  };
-  const kept = rows.filter((row) => row.dayKey !== lastDay || row.ts < postWindow.start);
-  return [...kept, ...tail].sort((a, b) => a.ts - b.ts);
-}
-
 function lastSessionRegularLevel(rows) {
   const day = rows[rows.length - 1]?.dayKey;
   let level = null;
@@ -5378,11 +5354,16 @@ function weightedPriceReturn(basePrices, nextPrices, weights) {
 
 // 指数常规盘收盘是已知的。全天其他时点按成分股相对该日常规盘收盘价的涨跌还原，
 // 所以夜盘开盘是夜盘那一笔的价格，盘后收盘是盘后最后一笔，而不是把整天起点钉在昨收上。
-function buildLegacyMultiDayComposite(prepared, days, anchor, period) {
+function buildLegacyMultiDayComposite(prepared, days, anchor, period, completedOnly = false) {
   const cutoff = multiDayHistoryCutoff(period, 'US');
   const dated = prepared.map((member) => ({
     ...member,
-    rows: member.rows.filter((row) => row.ts < cutoff)
+    rows: member.rows.filter(
+      (row) =>
+        row.ts < cutoff &&
+        (!completedOnly ||
+          periodSessionEndTs(row.dayKey, period, member.market || 'US') <= cutoff)
+    )
   }));
   const allDates = [...new Set(dated.flatMap((member) => member.rows.map((row) => row.dayKey)))].sort();
   const dates = allDates.slice(-days);
@@ -5545,8 +5526,10 @@ function buildAiHistoryComposite(
     })
     .filter((member) => member.rows.length);
   const anchor = Number.isFinite(startBase) && startBase > 0 ? startBase : 1000;
-  if (prepared.some((member) => member.market === 'HK')) {
-    return buildLegacyMultiDayComposite(prepared, days, anchor, period);
+  const usOnly = prepared.every((member) => member.market !== 'HK');
+  // 全天和盘中用常规盘收盘做锚。盘前、盘后、夜盘没有常规盘收盘价，按本时段自己的结束时刻取已完成的交易日。
+  if (!usOnly || (period !== 'full' && period !== 'regular')) {
+    return buildLegacyMultiDayComposite(prepared, days, anchor, period, usOnly && period !== 'full');
   }
   const anchorDate = mostRecentCompletedTradingDate();
   const { barsByDay, regularCloses, indexRegular, weights } = sessionIndexLevels(
@@ -5557,7 +5540,7 @@ function buildAiHistoryComposite(
   const cutoff = multiDayHistoryCutoff(period, 'US');
   const completedDates = [...barsByDay.keys()]
     .filter((day) => {
-      const end = sessionDayEndTs(day, 'US');
+      const end = periodSessionEndTs(day, period, 'US');
       return Number.isFinite(end) && end <= cutoff && Number.isFinite(indexRegular[day]);
     })
     .sort();
@@ -7033,7 +7016,6 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     buildAiHistoryComposite,
     selectMultiDayRows,
     multiDayHistoryCutoff,
-    overlayCompletedPostClose,
     __setContexts(value) {
       contexts = value;
     },
