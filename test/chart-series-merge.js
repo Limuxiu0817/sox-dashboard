@@ -436,6 +436,54 @@ function testOtherPeriodsKeepTheirOwnClose() {
   assert.ok(overnight2.every((row) => row.time < '2026-12-15'));
 }
 
+// 周二 00:58 夜盘还没收完。夜盘多日线要画到这一分钟，2/5 日右端同价；全天仍停在周一盘后。
+function testOvernightMultiDayKeepsLiveSession() {
+  const now = Date.parse('2026-12-15T05:58:00Z');
+  const history = {
+    AAA: bars([
+      ['2026-12-14 02:00:00', 100],
+      ['2026-12-14 03:59:00', 110],
+      ['2026-12-14 15:59:00', 100],
+      ['2026-12-14 16:00:00', 100],
+      ['2026-12-14 19:58:00', 110],
+      ['2026-12-14 22:00:00', 100],
+      ['2026-12-15 00:58:00', 110],
+      ['2026-12-15 02:00:00', 150]
+    ]),
+    BBB: bars([
+      ['2026-12-14 02:00:00', 200],
+      ['2026-12-14 03:59:00', 220],
+      ['2026-12-14 15:59:00', 200],
+      ['2026-12-14 16:00:00', 200],
+      ['2026-12-14 19:58:00', 220],
+      ['2026-12-14 22:00:00', 200],
+      ['2026-12-15 00:58:00', 220],
+      ['2026-12-15 02:00:00', 300]
+    ])
+  };
+  const overnightEnds = [2, 3, 4, 5, 10].map((days) => {
+    const rows = composite(history, 'overnight', days, now, 1000);
+    assert.ok(rows.length > 0, `overnight ${days}d empty`);
+    return rows[rows.length - 1];
+  });
+  for (const last of overnightEnds) {
+    assert.strictEqual(last.time, '2026-12-15 00:58:00');
+    closeTo(last.close, 1100);
+  }
+  assert.ok(
+    composite(history, 'overnight', 2, now).every((row) => row.time !== '2026-12-15 02:00:00')
+  );
+  const full = composite(history, 'full', 2, now, 1000);
+  assert.strictEqual(full[full.length - 1].time, '2026-12-14 19:58:00');
+  closeTo(full[full.length - 1].close, 1100);
+  closeTo(full.find((row) => row.time === '2026-12-14 16:00:00').close, 1000);
+  assert.ok(full.every((row) => row.time < '2026-12-14 20:00:00' || row.dayKey !== '2026-12-15'));
+  const regular = composite(history, 'regular', 2, now, 1000);
+  assert.strictEqual(regular[regular.length - 1].time, '2026-12-14 15:59:00');
+  closeTo(regular[regular.length - 1].close, 1000);
+  assert.ok(regular.every((row) => !row.time.includes('19:58') && !row.time.includes('00:58')));
+}
+
 function testSelectMultiDayRowsDropsOpenSession() {
   const overnightNow = Date.parse('2026-12-15T03:40:00Z');
   const rows = [
@@ -484,4 +532,5 @@ testMultiDayMergeKeepsMissingDays();
 testMultiDayRightCloseStaysOnPreviousDay();
 testSelectMultiDayRowsDropsOpenSession();
 testOtherPeriodsKeepTheirOwnClose();
+testOvernightMultiDayKeepsLiveSession();
 console.log('chart series merge tests passed');

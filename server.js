@@ -4782,6 +4782,12 @@ function periodSessionEndTs(dayKey, period, market = 'US') {
 
 // 多日线只画已经走完的时段。当前 full/盘前/盘中/盘后/夜盘窗口还没收完时，
 // 右端停在上一窗口的结束时刻；窗口已经结束（例如周五 20:00 之后没有夜盘）则保留到该窗口结束。
+function overnightWindowOpen(now = Date.now()) {
+  const bounds = sessionBounds('overnight', now);
+  if (!Number.isFinite(bounds?.end) || bounds.end <= now) return false;
+  return isUsMarketTradingDay(getEtParts(new Date(bounds.end - 60000)));
+}
+
 function multiDayHistoryCutoff(period, market = 'US', now = Date.now()) {
   if (market === 'HK') {
     const parts = getHkParts(new Date(now));
@@ -4795,6 +4801,13 @@ function multiDayHistoryCutoff(period, market = 'US', now = Date.now()) {
   return now;
 }
 
+function rowInOpenOvernight(row, market, now) {
+  if (market === 'HK' || !overnightWindowOpen(now)) return false;
+  if (!Number.isFinite(row?.ts) || row.ts > now) return false;
+  const bounds = sessionBounds('overnight', now);
+  return row.ts >= bounds.start && multiDayRowInPeriod(row.ts, 'overnight', market);
+}
+
 function selectMultiDayRows(rows, period, days, market = 'US', now = Date.now()) {
   const cutoff = multiDayHistoryCutoff(period, market, now);
   const accepted = (rows || [])
@@ -4802,8 +4815,10 @@ function selectMultiDayRows(rows, period, days, market = 'US', now = Date.now())
       (row) =>
         Number.isFinite(row.ts) &&
         Number.isFinite(row.close) &&
-        row.ts < cutoff &&
-        multiDayRowInPeriod(row.ts, period, market)
+        row.ts <= now &&
+        multiDayRowInPeriod(row.ts, period, market) &&
+        (row.ts < cutoff ||
+          (period === 'overnight' && rowInOpenOvernight(row, market, now)))
     )
     .map((row) => ({
       ...row,
@@ -5354,15 +5369,23 @@ function weightedPriceReturn(basePrices, nextPrices, weights) {
 
 // 指数常规盘收盘是已知的。全天其他时点按成分股相对该日常规盘收盘价的涨跌还原，
 // 所以夜盘开盘是夜盘那一笔的价格，盘后收盘是盘后最后一笔，而不是把整天起点钉在昨收上。
+function legacyRowKept(row, period, market, completedOnly, now) {
+  if (!Number.isFinite(row.ts) || row.ts > now) return false;
+  // 夜盘多日线要带着当晚还在走的那一截，右端停在最新一分钟，而不是上一夜的 04:00。
+  if (completedOnly && period === 'overnight' && rowInOpenOvernight(row, market, now)) return true;
+  const cutoff = multiDayHistoryCutoff(period, market, now);
+  if (!(row.ts < cutoff)) return false;
+  if (!completedOnly) return true;
+  const end = periodSessionEndTs(row.dayKey, period, market);
+  return Number.isFinite(end) && end <= cutoff;
+}
+
 function buildLegacyMultiDayComposite(prepared, days, anchor, period, completedOnly = false) {
-  const cutoff = multiDayHistoryCutoff(period, 'US');
+  const now = Date.now();
   const dated = prepared.map((member) => ({
     ...member,
-    rows: member.rows.filter(
-      (row) =>
-        row.ts < cutoff &&
-        (!completedOnly ||
-          periodSessionEndTs(row.dayKey, period, member.market || 'US') <= cutoff)
+    rows: member.rows.filter((row) =>
+      legacyRowKept(row, period, member.market || 'US', completedOnly, now)
     )
   }));
   const allDates = [...new Set(dated.flatMap((member) => member.rows.map((row) => row.dayKey)))].sort();
