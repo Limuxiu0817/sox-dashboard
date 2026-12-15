@@ -4723,12 +4723,29 @@ function multiDayDateKey(timestamp, period, market) {
   return formatDateParts(parts);
 }
 
-function selectMultiDayRows(rows, period, days, market = 'US') {
+// 多日线只画已经走完的时段。当前 full/盘前/盘中/盘后/夜盘窗口还没收完时，
+// 右端停在上一窗口的结束时刻；窗口已经结束（例如周五 20:00 之后没有夜盘）则保留到该窗口结束。
+function multiDayHistoryCutoff(period, market = 'US', now = Date.now()) {
+  if (market === 'HK') {
+    const parts = getHkParts(new Date(now));
+    const sessionOpen = parts.weekday >= 1 && parts.weekday <= 5 && parts.minutes < 16 * 60;
+    if (!sessionOpen) return Number.POSITIVE_INFINITY;
+    return hkWallToEpoch(parts.year, parts.month, parts.day, 0, 0);
+  }
+  const bounds = sessionBounds(period, now);
+  if (Number.isFinite(bounds?.end) && bounds.end <= now) return bounds.end;
+  if (Number.isFinite(bounds?.start)) return bounds.start;
+  return now;
+}
+
+function selectMultiDayRows(rows, period, days, market = 'US', now = Date.now()) {
+  const cutoff = multiDayHistoryCutoff(period, market, now);
   const accepted = (rows || [])
     .filter(
       (row) =>
         Number.isFinite(row.ts) &&
         Number.isFinite(row.close) &&
+        row.ts < cutoff &&
         multiDayRowInPeriod(row.ts, period, market)
     )
     .map((row) => ({
@@ -4999,7 +5016,12 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
   const first = rows[0];
   const last = rows[rows.length - 1];
   const price = last.close;
-  const changeValue = price - first.close;
+  // 涨跌相对指数昨收，不相对本窗口最左端。否则每加一天，涨跌幅会跟着左端一起变。
+  const baseline =
+    Number.isFinite(windowData.previousRegularClose) && windowData.previousRegularClose > 0
+      ? windowData.previousRegularClose
+      : price;
+  const changeValue = price - baseline;
   const rangeHigh = Math.max(...values);
   const rangeLow = Math.min(...values);
   const averagePrice = values.reduce((sum, value) => sum + value, 0) / values.length;
@@ -5012,10 +5034,10 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
     multiDay: true,
     rows,
     bounds: { start: first.ts, end: last.ts },
-    preClose: first.close,
-    previousRegularClose: first.close,
+    preClose: baseline,
+    previousRegularClose: baseline,
     price,
-    changePct: first.close ? (changeValue / first.close) * 100 : null,
+    changePct: baseline ? (changeValue / baseline) * 100 : null,
     changeValue,
     openPrice: first.close,
     averagePrice,
@@ -5066,8 +5088,12 @@ function mergeMultiDayPreferring(primaryRows, fallbackRows) {
   const primaryDays = new Set(
     (primaryRows || []).map((row) => row?.dayKey).filter(Boolean)
   );
+  const lastPrimaryDay = [...primaryDays].sort().at(-1) || '';
+  // 备用曲线只补左侧缺的交易日。比主曲线更新的日期属于还在走的 X，不能接到右端。
   const keptFallback = primaryDays.size
-    ? (fallbackRows || []).filter((row) => row?.dayKey && !primaryDays.has(row.dayKey))
+    ? (fallbackRows || []).filter(
+        (row) => row?.dayKey && !primaryDays.has(row.dayKey) && row.dayKey <= lastPrimaryDay
+      )
     : [];
   return mergeIndexSeries([keptFallback, primaryRows], null);
 }
@@ -5091,12 +5117,26 @@ function scheduleMultiDayUpgrade(indexKey, period, days, cacheKey) {
           mergeMultiDayPreferring(heavy.rows, current?.rows),
           days >= 10 ? 1800 : 900
         );
+        const last = merged[merged.length - 1];
+        const preClose = Number.isFinite(Number(heavy.previousRegularClose))
+          ? Number(heavy.previousRegularClose)
+          : Number(heavy.preClose);
+        const price = Number.isFinite(last?.close) ? last.close : heavy.price;
         const payload = {
           ...heavy,
           rows: merged,
           bounds: merged.length
             ? { start: merged[0].ts, end: merged[merged.length - 1].ts }
             : heavy.bounds,
+          price,
+          changeValue:
+            Number.isFinite(preClose) && Number.isFinite(price)
+              ? price - preClose
+              : heavy.changeValue,
+          changePct:
+            Number.isFinite(preClose) && preClose && Number.isFinite(price)
+              ? ((price - preClose) / preClose) * 100
+              : heavy.changePct,
           partial: false,
           stale: false
         };
@@ -5216,6 +5256,26 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
   return task;
 }
 
+function memberDayReturn(activeMembers, timestamp) {
+  let weighted = 0;
+  let totalWeight = 0;
+  for (const member of activeMembers) {
+    const rows = member.rows;
+    let point = null;
+    for (const row of rows) {
+      if (row.ts > timestamp) break;
+      point = row;
+    }
+    if (!point) point = rows[0];
+    const change = pct(rows[0].close, point.close);
+    if (!Number.isFinite(change) || !member.weight) continue;
+    weighted += change * member.weight;
+    totalWeight += member.weight;
+  }
+  if (!totalWeight) return null;
+  return weighted / totalWeight;
+}
+
 function buildAiHistoryComposite(
   members,
   historyMap,
@@ -5229,7 +5289,8 @@ function buildAiHistoryComposite(
   const prepared = members
     .map((item) => {
       const market = marketForSymbol(item.symbol);
-      const rows = preparedRows
+      const cutoff = multiDayHistoryCutoff(period, market);
+      const rows = (preparedRows
         ? preparedRows[item.symbol] || []
         : (historyMap[item.symbol] || [])
             .map((row) => ({
@@ -5247,7 +5308,10 @@ function buildAiHistoryComposite(
               dayKey: multiDayDateKey(row.ts, period, market)
             }))
             .filter((row) => row.dayKey)
-            .sort((a, b) => a.ts - b.ts);
+            .sort((a, b) => a.ts - b.ts)
+      )
+        .filter((row) => Number.isFinite(row.ts) && row.ts < cutoff)
+        .sort((a, b) => a.ts - b.ts);
       return {
         item,
         market,
@@ -5259,43 +5323,52 @@ function buildAiHistoryComposite(
     })
     .filter((member) => member.rows.length);
   const allDates = [...new Set(prepared.flatMap((member) => member.rows.map((row) => row.dayKey)))].sort();
+  // 今天是 X 时只保留到 X-1。多出来的一天加在左边，不把正在走的那一天接在右边。
   const dates = allDates.slice(-days);
-  let dayBase = Number.isFinite(startBase) && startBase > 0 ? startBase : 1000;
-  const result = [];
+  const anchor = Number.isFinite(startBase) && startBase > 0 ? startBase : 1000;
+  const built = [];
   for (const date of dates) {
+    const active = [];
     const slots = [];
     for (const member of prepared) {
       const rows = member.rows.filter((row) => row.dayKey === date);
       if (!rows.length) continue;
-      member._dayRows = rows;
+      active.push({ ...member, rows });
       for (const row of rows) slots.push(row.ts);
     }
     const times = [...new Set(slots)].sort((a, b) => a - b);
-    if (!times.length) continue;
-    let lastClose = dayBase;
+    const points = [];
     for (const timestamp of times) {
-      let weighted = 0;
-      let totalWeight = 0;
-      for (const member of prepared) {
-        const rows = member._dayRows || [];
-        if (!rows.length) continue;
-        let point = null;
-        for (const row of rows) {
-          if (row.ts > timestamp) break;
-          point = row;
-        }
-        if (!point) point = rows[0];
-        const change = pct(rows[0].close, point.close);
-        if (!Number.isFinite(change) || !member.weight) continue;
-        weighted += change * member.weight;
-        totalWeight += member.weight;
-      }
-      if (!totalWeight) continue;
-      lastClose = dayBase * (1 + weighted / totalWeight / 100);
+      const ret = memberDayReturn(active, timestamp);
+      if (!Number.isFinite(ret)) continue;
+      points.push({ timestamp, ret });
+    }
+    if (points.length) built.push({ date, points });
+  }
+  // 从最右端的 X-1 往左还原。X-1 的起点固定为基准，更早的交易日只影响左侧，
+  // 所以 2 日、3 日、10 日的右端收盘是同一个价。
+  const dayBases = new Array(built.length);
+  let nextStart = anchor;
+  for (let index = built.length - 1; index >= 0; index -= 1) {
+    const closeRet = built[index].points[built[index].points.length - 1].ret;
+    const factor = 1 + closeRet / 100;
+    dayBases[index] =
+      index === built.length - 1
+        ? anchor
+        : factor > 0.000001
+          ? nextStart / factor
+          : nextStart;
+    nextStart = dayBases[index];
+  }
+  const result = [];
+  for (let index = 0; index < built.length; index += 1) {
+    const dayBase = dayBases[index];
+    for (const point of built[index].points) {
+      const lastClose = dayBase * (1 + point.ret / 100);
       result.push({
-        dayKey: date,
-        time: formatEtTimestamp(timestamp),
-        ts: timestamp,
+        dayKey: built[index].date,
+        time: formatEtTimestamp(point.timestamp),
+        ts: point.timestamp,
         open: lastClose,
         high: lastClose,
         low: lastClose,
@@ -5303,8 +5376,6 @@ function buildAiHistoryComposite(
         volume: null
       });
     }
-    dayBase = lastClose;
-    for (const member of prepared) delete member._dayRows;
   }
   return result;
 }
@@ -6737,6 +6808,9 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     mostRecentCompletedIndexPeriodReference,
     clearIndexCaches,
     mergeMultiDayPreferring,
+    buildAiHistoryComposite,
+    selectMultiDayRows,
+    multiDayHistoryCutoff,
     __setContexts(value) {
       contexts = value;
     },

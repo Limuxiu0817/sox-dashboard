@@ -157,6 +157,14 @@ function testMultiDayMergeKeepsMissingDays() {
       ['2026-12-04', 11]
     ]
   );
+  const withLaterDay = server.mergeMultiDayPreferring(primary, [
+    ...fallback,
+    row(240_000, 77, { dayKey: '2026-12-05' })
+  ]);
+  assert.deepStrictEqual(
+    withLaterDay.map((point) => point.dayKey),
+    ['2026-12-03', '2026-12-03', '2026-12-04', '2026-12-04']
+  );
 }
 
 function testClosedDayReplaysLastSession() {
@@ -222,6 +230,137 @@ function testAssetCacheBustMatchesFiles() {
   }
 }
 
+function bars(spec) {
+  return spec.map(([time, close]) => ({ time, close }));
+}
+
+function dayCloses(rows) {
+  const byDay = new Map();
+  for (const row of rows) {
+    if (!byDay.has(row.dayKey)) byDay.set(row.dayKey, []);
+    byDay.get(row.dayKey).push(row.close);
+  }
+  return byDay;
+}
+
+function withClock(now, fn) {
+  const realNow = Date.now;
+  Date.now = () => now;
+  try {
+    return fn();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+// 周一 22:40（夜盘已开始，全天窗口切到当晚）时，多日线停在周一 20:00 之前。
+// 2 日是周五+周一，右端收盘不随天数变化；正在走的 22:30 夜盘点不能接在右端。
+function testMultiDayRightCloseStaysOnPreviousDay() {
+  const overnightNow = Date.parse('2026-12-15T03:40:00Z');
+  const sessionNow = Date.parse('2026-12-14T20:00:00Z');
+  const history = {
+    AAA: bars([
+      ['2026-12-09 10:00:00', 10],
+      ['2026-12-09 16:00:00', 11],
+      ['2026-12-10 10:00:00', 10],
+      ['2026-12-10 16:00:00', 12],
+      ['2026-12-11 10:00:00', 50],
+      ['2026-12-11 16:00:00', 40],
+      ['2026-12-14 10:00:00', 100],
+      ['2026-12-14 16:00:00', 110],
+      ['2026-12-14 19:58:00', 120],
+      ['2026-12-14 20:00:00', 500],
+      ['2026-12-14 22:30:00', 999],
+      ['2026-12-15 10:00:00', 1]
+    ]),
+    BBB: bars([
+      ['2026-12-09 10:00:00', 10],
+      ['2026-12-09 16:00:00', 11],
+      ['2026-12-10 10:00:00', 10],
+      ['2026-12-10 16:00:00', 12],
+      ['2026-12-11 10:00:00', 80],
+      ['2026-12-11 16:00:00', 64],
+      ['2026-12-14 10:00:00', 200],
+      ['2026-12-14 16:00:00', 260],
+      ['2026-12-14 19:58:00', 280],
+      ['2026-12-14 20:00:00', 500],
+      ['2026-12-14 22:30:00', 999],
+      ['2026-12-15 10:00:00', 1]
+    ])
+  };
+  const members = [{ symbol: 'AAA' }, { symbol: 'BBB' }];
+  server.__setContexts({ sox: { store: {}, constituents: members } });
+  withClock(overnightNow, () => {
+    const two = server.buildAiHistoryComposite(members, history, 'full', 2, true, 'sox', null, 1000);
+    const four = server.buildAiHistoryComposite(members, history, 'full', 4, true, 'sox', null, 1000);
+    assert.deepStrictEqual(
+      [...new Set(two.map((row) => row.dayKey))],
+      ['2026-12-11', '2026-12-14']
+    );
+    assert.deepStrictEqual(
+      [...new Set(four.map((row) => row.dayKey))],
+      ['2026-12-09', '2026-12-10', '2026-12-11', '2026-12-14']
+    );
+    assert.strictEqual(two[two.length - 1].time, '2026-12-14 19:58:00');
+    assert.strictEqual(four[four.length - 1].time, '2026-12-14 19:58:00');
+    assert.strictEqual(two[two.length - 1].close, 1300);
+    assert.strictEqual(four[four.length - 1].close, 1300);
+    assert.ok(two.every((row) => row.time < '2026-12-14 20:00:00'));
+    const twoByDay = dayCloses(two);
+    const fourByDay = dayCloses(four);
+    assert.deepStrictEqual(twoByDay.get('2026-12-11'), fourByDay.get('2026-12-11'));
+    assert.deepStrictEqual(twoByDay.get('2026-12-14'), fourByDay.get('2026-12-14'));
+    assert.strictEqual(twoByDay.get('2026-12-14')[0], 1000);
+    assert.strictEqual(twoByDay.get('2026-12-11').at(-1), 1000);
+  });
+  withClock(sessionNow, () => {
+    const two = server.buildAiHistoryComposite(members, history, 'full', 2, true, 'sox', null, 1000);
+    assert.deepStrictEqual(
+      [...new Set(two.map((row) => row.dayKey))],
+      ['2026-12-10', '2026-12-11']
+    );
+    assert.strictEqual(two[two.length - 1].time, '2026-12-11 16:00:00');
+    assert.strictEqual(two[two.length - 1].close, 800);
+  });
+}
+
+function testSelectMultiDayRowsDropsOpenSession() {
+  const overnightNow = Date.parse('2026-12-15T03:40:00Z');
+  const rows = [
+    row(Date.parse('2026-12-10T15:00:00Z'), 10),
+    row(Date.parse('2026-12-11T21:00:00Z'), 11),
+    row(Date.parse('2026-12-15T00:58:00Z'), 14),
+    row(Date.parse('2026-12-15T03:30:00Z'), 99)
+  ];
+  const selected = server.selectMultiDayRows(rows, 'full', 2, 'US', overnightNow);
+  assert.deepStrictEqual(selected.dates, ['2026-12-11', '2026-12-14']);
+  assert.strictEqual(selected.rows[selected.rows.length - 1].close, 14);
+  assert.ok(selected.rows.every((point) => point.close !== 99));
+  const duringSession = server.selectMultiDayRows(
+    rows,
+    'full',
+    2,
+    'US',
+    Date.parse('2026-12-14T20:00:00Z')
+  );
+  assert.deepStrictEqual(duringSession.dates, ['2026-12-10', '2026-12-11']);
+  assert.strictEqual(duringSession.rows[duringSession.rows.length - 1].close, 11);
+  // 周五 22:00 已经没有夜盘，周五白天收盘要留在右端，21:00 之后的点仍去掉。
+  const fridayNight = server.selectMultiDayRows(
+    [
+      row(Date.parse('2026-12-10T15:00:00Z'), 10),
+      row(Date.parse('2026-12-12T00:58:00Z'), 11),
+      row(Date.parse('2026-12-12T02:00:00Z'), 99)
+    ],
+    'full',
+    2,
+    'US',
+    Date.parse('2026-12-12T03:00:00Z')
+  );
+  assert.deepStrictEqual(fridayNight.dates, ['2026-12-10', '2026-12-11']);
+  assert.strictEqual(fridayNight.rows[fridayNight.rows.length - 1].close, 11);
+}
+
 testAssetCacheBustMatchesFiles();
 testClosedDayReplaysLastSession();
 testFullWindowStaysOnLastTradingDayAfterPostEnd();
@@ -230,4 +369,6 @@ testSeriesStartsLateIgnoresBaseline();
 testRolloverArchivesWalkedMinutes();
 testHistoricalBoundsUseWalkedMinutes();
 testMultiDayMergeKeepsMissingDays();
+testMultiDayRightCloseStaysOnPreviousDay();
+testSelectMultiDayRowsDropsOpenSession();
 console.log('chart series merge tests passed');
