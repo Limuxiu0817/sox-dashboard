@@ -234,6 +234,13 @@ function bars(spec) {
   return spec.map(([time, close]) => ({ time, close }));
 }
 
+function closeTo(actual, expected) {
+  assert.ok(
+    Math.abs(actual - expected) < 1e-6,
+    `expected ${expected}, got ${actual}`
+  );
+}
+
 function dayCloses(rows) {
   const byDay = new Map();
   for (const row of rows) {
@@ -253,39 +260,35 @@ function withClock(now, fn) {
   }
 }
 
-// 周一 22:40（夜盘已开始，全天窗口切到当晚）时，多日线停在周一 20:00 之前。
-// 2 日是周五+周一，右端收盘不随天数变化；正在走的 22:30 夜盘点不能接在右端。
+// 周一 22:40 夜盘已经切到下一交易日。多日线的一天从夜盘开盘（周日 20:00）到盘后收盘（周一 19:58）。
+// 常规盘收盘钉在已知收盘价，右端是盘后收盘，不随天数变化，也不等于常规盘收盘本身。
 function testMultiDayRightCloseStaysOnPreviousDay() {
   const overnightNow = Date.parse('2026-12-15T03:40:00Z');
   const sessionNow = Date.parse('2026-12-14T20:00:00Z');
   const history = {
     AAA: bars([
-      ['2026-12-09 10:00:00', 10],
-      ['2026-12-09 16:00:00', 11],
-      ['2026-12-10 10:00:00', 10],
-      ['2026-12-10 16:00:00', 12],
-      ['2026-12-11 10:00:00', 50],
-      ['2026-12-11 16:00:00', 40],
-      ['2026-12-14 10:00:00', 100],
-      ['2026-12-14 16:00:00', 110],
-      ['2026-12-14 19:58:00', 120],
+      ['2026-12-10 16:00:00', 80],
+      ['2026-12-11 16:00:00', 80],
+      ['2026-12-11 19:00:00', 88],
+      ['2026-12-13 20:00:00', 88],
+      ['2026-12-14 00:00:00', 90],
+      ['2026-12-14 10:00:00', 96],
+      ['2026-12-14 16:00:00', 100],
+      ['2026-12-14 19:58:00', 110],
       ['2026-12-14 20:00:00', 500],
-      ['2026-12-14 22:30:00', 999],
-      ['2026-12-15 10:00:00', 1]
+      ['2026-12-14 22:30:00', 999]
     ]),
     BBB: bars([
-      ['2026-12-09 10:00:00', 10],
-      ['2026-12-09 16:00:00', 11],
-      ['2026-12-10 10:00:00', 10],
-      ['2026-12-10 16:00:00', 12],
-      ['2026-12-11 10:00:00', 80],
-      ['2026-12-11 16:00:00', 64],
-      ['2026-12-14 10:00:00', 200],
-      ['2026-12-14 16:00:00', 260],
-      ['2026-12-14 19:58:00', 280],
+      ['2026-12-10 16:00:00', 160],
+      ['2026-12-11 16:00:00', 160],
+      ['2026-12-11 19:00:00', 176],
+      ['2026-12-13 20:00:00', 176],
+      ['2026-12-14 00:00:00', 180],
+      ['2026-12-14 10:00:00', 192],
+      ['2026-12-14 16:00:00', 200],
+      ['2026-12-14 19:58:00', 220],
       ['2026-12-14 20:00:00', 500],
-      ['2026-12-14 22:30:00', 999],
-      ['2026-12-15 10:00:00', 1]
+      ['2026-12-14 22:30:00', 999]
     ])
   };
   const members = [{ symbol: 'AAA' }, { symbol: 'BBB' }];
@@ -297,31 +300,90 @@ function testMultiDayRightCloseStaysOnPreviousDay() {
       [...new Set(two.map((row) => row.dayKey))],
       ['2026-12-11', '2026-12-14']
     );
+    const monday = two.filter((row) => row.dayKey === '2026-12-14');
+    assert.strictEqual(monday[0].time, '2026-12-13 20:00:00');
+    assert.notStrictEqual(monday[0].time.slice(0, 10), '2026-12-14');
+    closeTo(monday[0].close, 880);
+    closeTo(monday.find((row) => row.time === '2026-12-14 16:00:00').close, 1000);
+    assert.strictEqual(monday[monday.length - 1].time, '2026-12-14 19:58:00');
+    closeTo(monday[monday.length - 1].close, 1100);
+    assert.ok(Math.abs(monday[monday.length - 1].close - 1000) > 1);
+    closeTo(four[four.length - 1].close, 1100);
+    assert.strictEqual(four[four.length - 1].time, two[two.length - 1].time);
     assert.deepStrictEqual(
-      [...new Set(four.map((row) => row.dayKey))],
-      ['2026-12-09', '2026-12-10', '2026-12-11', '2026-12-14']
+      dayCloses(two).get('2026-12-14'),
+      dayCloses(four).get('2026-12-14')
     );
-    assert.strictEqual(two[two.length - 1].time, '2026-12-14 19:58:00');
-    assert.strictEqual(four[four.length - 1].time, '2026-12-14 19:58:00');
-    assert.strictEqual(two[two.length - 1].close, 1300);
-    assert.strictEqual(four[four.length - 1].close, 1300);
-    assert.ok(two.every((row) => row.time < '2026-12-14 20:00:00'));
-    const twoByDay = dayCloses(two);
-    const fourByDay = dayCloses(four);
-    assert.deepStrictEqual(twoByDay.get('2026-12-11'), fourByDay.get('2026-12-11'));
-    assert.deepStrictEqual(twoByDay.get('2026-12-14'), fourByDay.get('2026-12-14'));
-    assert.strictEqual(twoByDay.get('2026-12-14')[0], 1000);
-    assert.strictEqual(twoByDay.get('2026-12-11').at(-1), 1000);
+    assert.ok(two.every((row) => row.ts < Date.parse('2026-12-15T01:00:00Z')));
   });
   withClock(sessionNow, () => {
-    const two = server.buildAiHistoryComposite(members, history, 'full', 2, true, 'sox', null, 1000);
+    const two = server.buildAiHistoryComposite(members, history, 'full', 2, true, 'sox', null, 800);
     assert.deepStrictEqual(
       [...new Set(two.map((row) => row.dayKey))],
       ['2026-12-10', '2026-12-11']
     );
-    assert.strictEqual(two[two.length - 1].time, '2026-12-11 16:00:00');
-    assert.strictEqual(two[two.length - 1].close, 800);
+    assert.strictEqual(two[two.length - 1].time, '2026-12-11 19:00:00');
+    closeTo(two[two.length - 1].close, 880);
   });
+}
+
+function testPostOverlayMatchesAfterHoursClose() {
+  const regularTs = Date.parse('2026-12-14T21:00:00Z');
+  const postTs = Date.parse('2026-12-15T00:59:00Z');
+  server.__setContexts({
+    sox: {
+      constituents: [
+        { symbol: 'AAA', public: true },
+        { symbol: 'BBB', public: true }
+      ],
+      store: {
+        AAA: {
+          prevClose: 100,
+          regular: { price: 100 },
+          marketCap: 1,
+          minutes: {
+            post: [
+              { timestamp: regularTs, price: 100, changePct: 0 },
+              { timestamp: postTs, price: 110, changePct: 10 }
+            ]
+          }
+        },
+        BBB: {
+          prevClose: 200,
+          regular: { price: 200 },
+          marketCap: 1,
+          minutes: {
+            post: [
+              { timestamp: regularTs, price: 200, changePct: 0 },
+              { timestamp: postTs, price: 220, changePct: 10 }
+            ]
+          }
+        }
+      }
+    }
+  });
+  const rows = [
+    {
+      dayKey: '2026-12-14',
+      ts: Date.parse('2026-12-14T01:00:00Z'),
+      close: 900,
+      time: '2026-12-13 20:00:00'
+    },
+    { dayKey: '2026-12-14', ts: regularTs, close: 1000, time: '2026-12-14 16:00:00' },
+    {
+      dayKey: '2026-12-14',
+      ts: Date.parse('2026-12-15T00:58:00Z'),
+      close: 1050,
+      time: '2026-12-14 19:58:00'
+    }
+  ];
+  const overlaid = server.overlayCompletedPostClose('sox', rows);
+  assert.strictEqual(overlaid[0].close, 900);
+  assert.strictEqual(overlaid[0].ts, rows[0].ts);
+  closeTo(overlaid.find((row) => row.ts === regularTs).close, 1000);
+  closeTo(overlaid[overlaid.length - 1].close, 1100);
+  assert.strictEqual(overlaid[overlaid.length - 1].ts, postTs);
+  assert.ok(overlaid.every((row) => row.close !== 1050));
 }
 
 function testSelectMultiDayRowsDropsOpenSession() {
@@ -371,4 +433,5 @@ testHistoricalBoundsUseWalkedMinutes();
 testMultiDayMergeKeepsMissingDays();
 testMultiDayRightCloseStaysOnPreviousDay();
 testSelectMultiDayRowsDropsOpenSession();
+testPostOverlayMatchesAfterHoursClose();
 console.log('chart series merge tests passed');
