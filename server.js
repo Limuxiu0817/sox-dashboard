@@ -5003,6 +5003,9 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
       const quote = await fetchIndexQuoteFallback(indexKey).catch(() => null);
       base = num(quote?.prevClose) || num(quote?.price);
     }
+    if (!Number.isFinite(base) || base <= 0) {
+      if (options.compositeOnly) return null;
+    } else {
     const history = await getIndexHistoryMap(indexKey, days, options);
     const historyRows = buildAiHistoryComposite(
       history.members,
@@ -5059,6 +5062,8 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
         stale: false,
         warning: null
       };
+    }
+    if (options.compositeOnly) return null;
     }
   }
   const windowData = await fetchIndexTrendWindow(indexKey, days);
@@ -5155,7 +5160,86 @@ const multiDayUpgradeInFlight = new Map();
 const indexCacheGeneration = new Map();
 
 function multiDayPayloadCacheKey(indexKey, period, days) {
-  return `${indexKey}:${period}:${days}:${etDateString(Date.now())}`;
+  return `${indexKey}:v4:${period}:${days}:${etDateString(Date.now())}`;
+}
+
+function canonicalMultiDayKey(indexKey, period) {
+  return `${indexKey}:v4:${period}:canonical:${etDateString(Date.now())}`;
+}
+
+function orderedMultiDayKeys(rows) {
+  const keys = [];
+  const seen = new Set();
+  for (const row of rows || []) {
+    if (!row?.dayKey || seen.has(row.dayKey)) continue;
+    seen.add(row.dayKey);
+    keys.push(row.dayKey);
+  }
+  return keys.sort();
+}
+
+function sliceMultiDayRows(rows, days) {
+  const keys = orderedMultiDayKeys(rows);
+  const keep = new Set(keys.slice(-Math.max(1, days)));
+  return (rows || []).filter((row) => keep.has(row.dayKey));
+}
+
+function projectMultiDayPayload(payload, days) {
+  if (!payload?.rows?.length) return payload;
+  const rows = downsampleChartRows(
+    sliceMultiDayRows(payload.rows, days),
+    days >= 10 ? 1800 : 900
+  );
+  const first = rows[0];
+  const last = rows[rows.length - 1];
+  const dayCount = orderedMultiDayKeys(rows).length;
+  return {
+    ...payload,
+    days,
+    rows,
+    bounds: first && last ? { start: first.ts, end: last.ts } : payload.bounds,
+    openPrice: first?.close ?? payload.openPrice,
+    price: last?.close ?? payload.price,
+    source: String(payload.source || '').replace(
+      /最近\d+个交易日/,
+      `最近${dayCount}个交易日`
+    ),
+    partial: false
+  };
+}
+
+const canonicalMultiDayInFlight = new Map();
+
+async function getCanonicalMultiDayPayload(indexKey, period) {
+  if (indexKey !== 'ai' && !INDEX_MARKET_SECIDS[indexKey]) return null;
+  const key = canonicalMultiDayKey(indexKey, period);
+  const cached = multiDayPayloadCache.get(key);
+  if (
+    cached?.payload?.rows?.length &&
+    !cached.payload.partial &&
+    Date.now() - cached.timestamp < 30 * 60 * 1000
+  ) {
+    return cached.payload;
+  }
+  if (canonicalMultiDayInFlight.has(key)) return canonicalMultiDayInFlight.get(key);
+  const task = (async () => {
+    const payload =
+      indexKey === 'ai'
+        ? await buildAiMultiDayPayload(period, 10)
+        : await buildMultiDayIndexPayload(indexKey, period, 10, {
+            limit: 6,
+            timeoutMs: 20000,
+            compositeOnly: true
+          });
+    if (!payload?.rows?.length) return null;
+    const ready = { ...payload, partial: false, days: 10 };
+    multiDayPayloadCache.set(key, { timestamp: Date.now(), payload: ready });
+    return ready;
+  })().finally(() => {
+    if (canonicalMultiDayInFlight.get(key) === task) canonicalMultiDayInFlight.delete(key);
+  });
+  canonicalMultiDayInFlight.set(key, task);
+  return task;
 }
 
 function mergeMultiDayPreferring(primaryRows, fallbackRows) {
@@ -5268,15 +5352,14 @@ function getAiMultiDayMembers() {
 }
 
 async function getAiHistoryMap(days) {
-  const key = `max:${etDateString(Date.now())}`;
+  const lookback = Math.max(13, Math.floor(Number(days) || 0));
+  const key = `lb${lookback}:${etDateString(Date.now())}`;
   const cached = aiHistoryCache.get(key);
   if (cached && Date.now() - cached.timestamp < 5 * 60 * 1000) return cached.rows;
   if (aiHistoryInFlight.has(key)) return aiHistoryInFlight.get(key);
   const task = Promise.all(
     getAiMultiDayMembers().map(async (item) => {
-      const rows = await fetchFutuHistory(item.symbol, Math.max(10, days + 3)).catch(
-        () => []
-      );
+      const rows = await fetchFutuHistory(item.symbol, lookback).catch(() => []);
       return [item.symbol, rows];
     })
   )
@@ -5295,7 +5378,8 @@ async function getAiHistoryMap(days) {
 async function getIndexHistoryMap(indexKey, days, options = {}) {
   const limit = Math.max(1, Math.min(16, Number(options.limit) || 16));
   const timeoutMs = Math.max(1000, Number(options.timeoutMs) || 45000);
-  const key = `${indexKey}:max:${limit}:${etDateString(Date.now())}`;
+  const lookback = Math.max(13, Math.floor(Number(days) || 0));
+  const key = `${indexKey}:lb${lookback}:lim${limit}:${etDateString(Date.now())}`;
   const cached = indexHistoryCache.get(key);
   if (cached && Date.now() - cached.timestamp < 5 * 60 * 1000) {
     return { rows: cached.rows, members: cached.members };
@@ -5310,11 +5394,7 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
     .slice(0, limit);
   const task = Promise.all(
     members.map(async (item) => {
-      const rows = await fetchFutuHistory(
-        item.symbol,
-        Math.max(10, days + 3),
-        timeoutMs
-      ).catch(() => []);
+      const rows = await fetchFutuHistory(item.symbol, lookback, timeoutMs).catch(() => []);
       return [item.symbol, rows];
     })
   )
@@ -5511,7 +5591,7 @@ function buildAiHistoryComposite(
   main = false,
   indexKey = 'ai',
   preparedRows = null,
-  startBase = 1000
+  startBase = null
 ) {
   const prepared = members
     .map((item) => {
@@ -5548,7 +5628,14 @@ function buildAiHistoryComposite(
       };
     })
     .filter((member) => member.rows.length);
-  const anchor = Number.isFinite(startBase) && startBase > 0 ? startBase : 1000;
+  const anchor =
+    Number.isFinite(startBase) && startBase > 0
+      ? startBase
+      : indexKey === 'ai'
+        ? 1000
+        : null;
+  // 真实指数没有昨收时不能退回 1000，否则 10 日会变成和 2 日完全不同的量级并被缓存住。
+  if (!Number.isFinite(anchor)) return [];
   const usOnly = prepared.every((member) => member.market !== 'HK');
   // 全天和盘中用常规盘收盘做锚。盘前、盘后、夜盘没有常规盘收盘价，按本时段自己的结束时刻取已完成的交易日。
   if (!usOnly || (period !== 'full' && period !== 'regular')) {
@@ -6269,7 +6356,6 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (days > 1) {
-      const cacheKey = multiDayPayloadCacheKey(indexKey, period, days);
       const emptyPayload = {
         ok: true,
         index: indexKey,
@@ -6283,88 +6369,19 @@ const server = http.createServer(async (req, res) => {
         partial: true
       };
       try {
-        const cached = multiDayPayloadCache.get(cacheKey);
-        const cachedFresh =
-          cached?.payload?.rows?.length &&
-          !cached.payload.partial &&
-          Date.now() - cached.timestamp < 30 * 60 * 1000;
-        if (cachedFresh) {
-          sendJson(res, cached.payload);
-          return;
-        }
-        if (cached?.payload?.rows?.length) {
-          if (cached.payload.partial) scheduleMultiDayUpgrade(indexKey, period, days, cacheKey);
-          sendJson(res, cached.payload);
-          return;
-        }
-        let payload = null;
-        if (indexKey !== 'ai') {
-          payload = await buildMultiDayIndexPayload(indexKey, period, days, {
-            fast: true
-          }).catch((err) => {
-            console.error(
-              `${indexKey.toUpperCase()} ${days}日快速曲线失败。`,
-              err.message
-            );
-            return null;
-          });
-        }
-        if (payload?.rows?.length) {
-          payload = { ...payload, partial: true };
-          multiDayPayloadCache.set(cacheKey, { timestamp: Date.now(), payload });
-          scheduleMultiDayUpgrade(indexKey, period, days, cacheKey);
-          sendJson(res, payload);
-          return;
-        }
-        const generation = indexCacheGeneration.get(indexKey) || 0;
-        if (multiDayUpgradeInFlight.has(cacheKey)) {
-          sendJson(res, emptyPayload);
-          return;
-        }
-        const heavyPromise =
-          indexKey === 'ai'
-            ? buildAiMultiDayPayload(period, days)
-            : buildMultiDayIndexPayload(indexKey, period, days, {
-                limit: 6,
-                timeoutMs: 8000
-              });
-        multiDayUpgradeInFlight.set(cacheKey, heavyPromise);
-        heavyPromise.finally(() => {
-          if (multiDayUpgradeInFlight.get(cacheKey) === heavyPromise) {
-            multiDayUpgradeInFlight.delete(cacheKey);
-          }
-        });
-        heavyPromise
-          .then((result) => {
-            if ((indexCacheGeneration.get(indexKey) || 0) !== generation) return;
-            if (!result?.rows?.length) return;
-            multiDayPayloadCache.set(cacheKey, {
-              timestamp: Date.now(),
-              payload: { ...result, partial: false }
-            });
-          })
-          .catch((err) => {
-            console.error(
-              `${indexKey.toUpperCase()} ${days}日曲线补齐失败。`,
-              err.message
-            );
-          });
-        const heavy = await Promise.race([
-          heavyPromise.catch(() => null),
-          new Promise((resolve) => setTimeout(() => resolve(null), 8000))
-        ]);
-        if (heavy?.rows?.length) {
-          const ready = { ...heavy, partial: false };
-          multiDayPayloadCache.set(cacheKey, { timestamp: Date.now(), payload: ready });
-          sendJson(res, ready);
+        // 同一条规范曲线再按天数切片。不能先回东方财富分时：全天会停在 16:00，
+        // 而且每个天数各自缓存，10 日可能用上缺失昨收时的 1000 基准。
+        const canonical = await getCanonicalMultiDayPayload(indexKey, period);
+        if (canonical?.rows?.length) {
+          sendJson(res, projectMultiDayPayload(canonical, days));
           return;
         }
         sendJson(res, emptyPayload);
       } catch (err) {
         console.error(`${indexKey.toUpperCase()} ${days}日曲线读取失败。`, err.message);
-        const cached = multiDayPayloadCache.get(cacheKey);
+        const cached = multiDayPayloadCache.get(canonicalMultiDayKey(indexKey, period));
         if (cached?.payload?.rows?.length) {
-          sendJson(res, { ...cached.payload, stale: true });
+          sendJson(res, { ...projectMultiDayPayload(cached.payload, days), stale: true });
           return;
         }
         sendJson(res, emptyPayload);
@@ -7039,6 +7056,8 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     buildAiHistoryComposite,
     selectMultiDayRows,
     multiDayHistoryCutoff,
+    sliceMultiDayRows,
+    projectMultiDayPayload,
     __setContexts(value) {
       contexts = value;
     },

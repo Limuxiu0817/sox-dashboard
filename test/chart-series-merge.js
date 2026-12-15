@@ -484,6 +484,60 @@ function testOvernightMultiDayKeepsLiveSession() {
   assert.ok(regular.every((row) => !row.time.includes('19:58') && !row.time.includes('00:58')));
 }
 
+function testCanonicalSliceSharesRightEdge() {
+  const rows = [];
+  for (const day of ['2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-14']) {
+    rows.push({ dayKey: day, ts: Date.parse(`${day}T14:30:00Z`), close: 1000, time: `${day} 09:30:00` });
+    rows.push({ dayKey: day, ts: Date.parse(`${day}T21:00:00Z`), close: 1100, time: `${day} 16:00:00` });
+    rows.push({ dayKey: day, ts: Date.parse(`${day}T00:59:00Z`) + 86400000, close: 8932.11, time: `${day} 19:59:00` });
+  }
+  const canonical = {
+    rows,
+    price: 8932.11,
+    preClose: 8886.08,
+    source: '富途成分股历史合成 · 基准 8886.08 · 最近10个交易日',
+    partial: true
+  };
+  const projected = [2, 3, 4, 5, 10].map((days) => server.projectMultiDayPayload(canonical, days));
+  for (const payload of projected) {
+    assert.strictEqual(payload.rows[payload.rows.length - 1].time, '2026-12-14 19:59:00');
+    closeTo(payload.rows[payload.rows.length - 1].close, 8932.11);
+    closeTo(payload.price, 8932.11);
+    closeTo(payload.preClose, 8886.08);
+    assert.strictEqual(payload.partial, false);
+  }
+  assert.strictEqual(server.sliceMultiDayRows(rows, 2).filter((row) => row.time.endsWith('19:59:00')).length, 2);
+  const eastmoney = [
+    { dayKey: '2026-12-14', ts: 1, close: 8886.08, time: '2026-12-14 16:00:00' }
+  ];
+  assert.notStrictEqual(projected[0].rows.at(-1).time, eastmoney[0].time);
+}
+
+function testMissingIndexBaseDoesNotScaleFrom1000() {
+  const members = [{ symbol: 'AAA' }, { symbol: 'BBB' }];
+  server.__setContexts({ sox: { store: {}, constituents: members } });
+  const history = {
+    AAA: bars([
+      ['2026-12-14 16:00:00', 100],
+      ['2026-12-14 19:59:00', 110]
+    ]),
+    BBB: bars([
+      ['2026-12-14 16:00:00', 200],
+      ['2026-12-14 19:59:00', 220]
+    ])
+  };
+  const now = Date.parse('2026-12-15T02:40:00Z');
+  const missing = withClock(now, () =>
+    server.buildAiHistoryComposite(members, history, 'full', 10, true, 'sox', null, undefined)
+  );
+  assert.deepStrictEqual(missing, []);
+  const anchored = withClock(now, () =>
+    server.buildAiHistoryComposite(members, history, 'full', 10, true, 'sox', null, 8886.08)
+  );
+  closeTo(anchored[anchored.length - 1].close, 8886.08 * 1.1);
+  closeTo(anchored.find((row) => row.time === '2026-12-14 16:00:00').close, 8886.08);
+}
+
 function testSelectMultiDayRowsDropsOpenSession() {
   const overnightNow = Date.parse('2026-12-15T03:40:00Z');
   const rows = [
@@ -533,4 +587,6 @@ testMultiDayRightCloseStaysOnPreviousDay();
 testSelectMultiDayRowsDropsOpenSession();
 testOtherPeriodsKeepTheirOwnClose();
 testOvernightMultiDayKeepsLiveSession();
+testCanonicalSliceSharesRightEdge();
+testMissingIndexBaseDoesNotScaleFrom1000();
 console.log('chart series merge tests passed');
