@@ -1658,7 +1658,7 @@ body.page-top10 .index-tabs {
   }
 
   .phone-copy {
-    padding-right: 136px;
+    padding-right: 112px;
   }
 
   body.page-top10 .phone-copy {
@@ -1713,23 +1713,31 @@ body.page-top10 .index-tabs {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95);
   }
 
-  .topbar .theme-button { right: 108px; }
-  .topbar .repair-button {
-    right: 48px;
-    width: 52px;
-    min-width: 52px;
-    padding: 0 4px;
+  .topbar .theme-button { right: 86px; }
+  .topbar .repair-button { right: 48px; }
+  .topbar .phone-refresh { right: 9px; }
+
+  .topbar .repair-button::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
   }
-  .topbar .phone-refresh { right: 12px; }
 
   .topbar .repair-button::after {
     content: "修复";
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 650;
     line-height: 1;
   }
 
-  .topbar .repair-button.repairing::after { content: "检测中"; }
+  .topbar .repair-button.repairing::after {
+    content: "检测中";
+    font-size: 9px;
+  }
 
   body.page-top10 .topbar .repair-button { display: none; }
   body.page-top10 .topbar .theme-button { right: 48px; }
