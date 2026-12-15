@@ -5160,11 +5160,11 @@ const multiDayUpgradeInFlight = new Map();
 const indexCacheGeneration = new Map();
 
 function multiDayPayloadCacheKey(indexKey, period, days) {
-  return `${indexKey}:v4:${period}:${days}:${etDateString(Date.now())}`;
+  return `${indexKey}:v5:${period}:${days}:${etDateString(Date.now())}`;
 }
 
 function canonicalMultiDayKey(indexKey, period) {
-  return `${indexKey}:v4:${period}:canonical:${etDateString(Date.now())}`;
+  return `${indexKey}:v5:${period}:canonical:${etDateString(Date.now())}`;
 }
 
 function orderedMultiDayKeys(rows) {
@@ -5460,15 +5460,35 @@ function legacyRowKept(row, period, market, completedOnly, now) {
   return Number.isFinite(end) && end <= cutoff;
 }
 
-function buildLegacyMultiDayComposite(prepared, days, anchor, period, completedOnly = false) {
+function buildLegacyMultiDayComposite(
+  prepared,
+  days,
+  anchor,
+  period,
+  completedOnly = false,
+  cutoffMarket = null
+) {
   const now = Date.now();
   const dated = prepared.map((member) => ({
     ...member,
     rows: member.rows.filter((row) =>
-      legacyRowKept(row, period, member.market || 'US', completedOnly, now)
+      legacyRowKept(
+        row,
+        period,
+        cutoffMarket || member.market || 'US',
+        completedOnly,
+        now
+      )
     )
   }));
-  const allDates = [...new Set(dated.flatMap((member) => member.rows.map((row) => row.dayKey)))].sort();
+  let allDates = [...new Set(dated.flatMap((member) => member.rows.map((row) => row.dayKey)))].sort();
+  if (period === 'full') {
+    const usCutoff = multiDayHistoryCutoff('full', 'US', now);
+    allDates = allDates.filter((day) => {
+      const end = periodSessionEndTs(day, 'full', 'US');
+      return Number.isFinite(end) && end <= usCutoff;
+    });
+  }
   const dates = allDates.slice(-days);
   const built = [];
   for (const date of dates) {
@@ -5611,12 +5631,20 @@ function buildAiHistoryComposite(
             )
             .map((row) => ({
               ...row,
-              dayKey: multiDayDateKey(row.ts, period, market)
+              dayKey:
+                period === 'full'
+                  ? multiDaySessionDateKey(row.ts, 'US')
+                  : row.dayKey || multiDayDateKey(row.ts, period, market)
             }))
             .filter((row) => row.dayKey)
             .sort((a, b) => a.ts - b.ts)
       )
-        .filter((row) => Number.isFinite(row.ts))
+        .map((row) =>
+          period === 'full'
+            ? { ...row, dayKey: multiDaySessionDateKey(row.ts, 'US') }
+            : row
+        )
+        .filter((row) => row.dayKey && Number.isFinite(row.ts))
         .sort((a, b) => a.ts - b.ts);
       return {
         item,
@@ -5637,6 +5665,10 @@ function buildAiHistoryComposite(
   // 真实指数没有昨收时不能退回 1000，否则 10 日会变成和 2 日完全不同的量级并被缓存住。
   if (!Number.isFinite(anchor)) return [];
   const usOnly = prepared.every((member) => member.market !== 'HK');
+  // 含港股的全天也按美股已完成交易日封口。港股 K 线只能并进这个美股 dayKey，不能另开一天。
+  if (!usOnly && period === 'full') {
+    return buildLegacyMultiDayComposite(prepared, days, anchor, period, true, 'US');
+  }
   // 全天和盘中用常规盘收盘做锚。盘前、盘后、夜盘没有常规盘收盘价，按本时段自己的结束时刻取已完成的交易日。
   if (!usOnly || (period !== 'full' && period !== 'regular')) {
     return buildLegacyMultiDayComposite(prepared, days, anchor, period, usOnly && period !== 'full');

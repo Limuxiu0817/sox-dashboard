@@ -538,6 +538,100 @@ function testMissingIndexBaseDoesNotScaleFrom1000() {
   closeTo(anchored.find((row) => row.time === '2026-12-14 16:00:00').close, 8886.08);
 }
 
+function testAiFullStopsOnCompletedUsDay() {
+  const members = [
+    { symbol: 'NVDA', sectorKey: 'compute' },
+    { symbol: '02513.HK', sectorKey: 'compute' }
+  ];
+  server.__setContexts({
+    ai: {
+      store: { NVDA: { marketCap: 2 }, '02513.HK': { marketCap: 1 } },
+      constituents: members
+    },
+    sox: { store: { NVDA: { marketCap: 2 } }, constituents: [{ symbol: 'NVDA' }] }
+  });
+  const history = {
+    NVDA: bars([
+      ['2026-12-11 16:00:00', 100],
+      ['2026-12-11 19:59:00', 110],
+      ['2026-12-14 16:00:00', 100],
+      ['2026-12-14 19:59:00', 110]
+    ]),
+    '02513.HK': bars([
+      ['2026-12-14 10:00:00', 20],
+      ['2026-12-15 10:00:00', 30],
+      ['2026-12-15 15:30:00', 40]
+    ])
+  };
+  const clocks = {
+    '21:30': [Date.parse('2026-12-15T02:30:00Z'), '2026-12-14 19:59:00', '2026-12-14'],
+    '01:00': [Date.parse('2026-12-15T06:00:00Z'), '2026-12-14 19:59:00', '2026-12-14'],
+    '03:15': [Date.parse('2026-12-15T08:15:00Z'), '2026-12-14 19:59:00', '2026-12-14'],
+    '05:00': [Date.parse('2026-12-15T10:00:00Z'), '2026-12-14 19:59:00', '2026-12-14'],
+    '12:00': [Date.parse('2026-12-15T17:00:00Z'), '2026-12-14 19:59:00', '2026-12-14'],
+    'friday 22:00': [Date.parse('2026-12-12T03:00:00Z'), '2026-12-11 19:59:00', '2026-12-11']
+  };
+  for (const [label, [now, time, day]] of Object.entries(clocks)) {
+    const ends = [2, 3, 5, 10].map((count) => {
+      const rows = withClock(now, () =>
+        server.buildAiHistoryComposite(members, history, 'full', count, true, 'ai', null, 1000)
+      );
+      assert.ok(rows.length > 0, `${label} ${count}d empty`);
+      return rows[rows.length - 1];
+    });
+    for (const last of ends) {
+      assert.strictEqual(last.time, time, label);
+      assert.strictEqual(last.dayKey, day, label);
+      closeTo(last.close, ends[0].close);
+    }
+    assert.ok(ends.every((last) => last.dayKey <= day), label);
+    const sox = withClock(now, () =>
+      server.buildAiHistoryComposite(
+        [{ symbol: 'NVDA' }],
+        { NVDA: history.NVDA },
+        'full',
+        2,
+        true,
+        'sox',
+        null,
+        8886.08
+      )
+    );
+    assert.strictEqual(sox[sox.length - 1].time, time, `sox ${label}`);
+    assert.strictEqual(sox[sox.length - 1].dayKey, day, `sox ${label}`);
+  }
+  const prepared = {
+    NVDA: [
+      {
+        ts: Date.parse('2026-12-14T21:00:00Z'),
+        close: 100,
+        dayKey: '2026-12-14',
+        time: '2026-12-14 16:00:00'
+      },
+      {
+        ts: Date.parse('2026-12-15T00:59:00Z'),
+        close: 110,
+        dayKey: '2026-12-14',
+        time: '2026-12-14 19:59:00'
+      }
+    ],
+    '02513.HK': [
+      {
+        ts: Date.parse('2026-12-15T02:00:00Z'),
+        close: 30,
+        dayKey: '2026-12-15',
+        time: '2026-12-15 10:00:00'
+      }
+    ]
+  };
+  const sector = withClock(Date.parse('2026-12-15T08:15:00Z'), () =>
+    server.buildAiHistoryComposite(members, {}, 'full', 2, false, 'ai', prepared, 1000)
+  );
+  assert.strictEqual(sector[sector.length - 1].dayKey, '2026-12-14');
+  assert.strictEqual(sector[sector.length - 1].time, '2026-12-14 19:59:00');
+  assert.ok(sector.every((row) => row.dayKey <= '2026-12-14'));
+}
+
 function testSelectMultiDayRowsDropsOpenSession() {
   const overnightNow = Date.parse('2026-12-15T03:40:00Z');
   const rows = [
@@ -589,4 +683,5 @@ testOtherPeriodsKeepTheirOwnClose();
 testOvernightMultiDayKeepsLiveSession();
 testCanonicalSliceSharesRightEdge();
 testMissingIndexBaseDoesNotScaleFrom1000();
+testAiFullStopsOnCompletedUsDay();
 console.log('chart series merge tests passed');
