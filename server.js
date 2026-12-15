@@ -5184,28 +5184,69 @@ function sliceMultiDayRows(rows, days) {
   return (rows || []).filter((row) => keep.has(row.dayKey));
 }
 
+function multiDaySliceStats(rows, indexKey) {
+  const values = (rows || []).map((row) => row.close).filter(Number.isFinite);
+  const rangeHigh = values.length ? Math.max(...values) : null;
+  const rangeLow = values.length ? Math.min(...values) : null;
+  const averagePrice = values.length
+    ? values.reduce((sum, value) => sum + value, 0) / values.length
+    : null;
+  const firstClose = Number.isFinite(rows?.[0]?.close) ? rows[0].close : null;
+  const span =
+    Number.isFinite(rangeHigh) && Number.isFinite(rangeLow) ? rangeHigh - rangeLow : null;
+  const amplitude =
+    indexKey === 'ai'
+      ? Number.isFinite(span)
+        ? (span / 1000) * 100
+        : null
+      : firstClose
+        ? (span / firstClose) * 100
+        : null;
+  return { rangeHigh, rangeLow, averagePrice, amplitude };
+}
+
+function sliceAiSectorSeries(series, dayKeys) {
+  return (series || []).map((sector) => {
+    const rows = (sector.rows || []).filter((row) => dayKeys.has(row.dayKey));
+    const price = num(rows[rows.length - 1]?.close);
+    return {
+      ...sector,
+      rows,
+      level: round(price, 3),
+      changePct: Number.isFinite(price) ? round(((price - 1000) / 1000) * 100, 3) : null
+    };
+  });
+}
+
 function projectMultiDayPayload(payload, days) {
   if (!payload?.rows?.length) return payload;
-  const rows = downsampleChartRows(
-    sliceMultiDayRows(payload.rows, days),
-    days >= 10 ? 1800 : 900
-  );
+  const sliced = sliceMultiDayRows(payload.rows, days);
+  const rows = downsampleChartRows(sliced, days >= 10 ? 1800 : 900);
   const first = rows[0];
   const last = rows[rows.length - 1];
   const dayCount = orderedMultiDayKeys(rows).length;
-  return {
+  const stats = multiDaySliceStats(rows, payload.index);
+  const projected = {
     ...payload,
     days,
     rows,
     bounds: first && last ? { start: first.ts, end: last.ts } : payload.bounds,
     openPrice: first?.close ?? payload.openPrice,
     price: last?.close ?? payload.price,
+    ...stats,
     source: String(payload.source || '').replace(
       /最近\d+个交易日/,
       `最近${dayCount}个交易日`
     ),
     partial: false
   };
+  if (Array.isArray(payload.aiSectorSeries)) {
+    projected.aiSectorSeries = sliceAiSectorSeries(
+      payload.aiSectorSeries,
+      new Set(orderedMultiDayKeys(sliced))
+    );
+  }
+  return projected;
 }
 
 const canonicalMultiDayInFlight = new Map();
@@ -5961,7 +6002,7 @@ function clearIndexCaches(indexKey) {
   indexTrendFailureUntil.delete(indexKey);
   indexGiwFailureUntil.delete(indexKey);
   indexQuoteCache.delete(indexKey);
-  indexPreviousCloseCache.delete(indexKey);
+  // 昨收只在启动时从磁盘读一次。删掉内存里的值之后，报价失败就会让多日线空掉。
   for (const key of [...indexMinuteHydrationAttempts.keys()]) {
     if (key.startsWith(`${indexKey}:`)) indexMinuteHydrationAttempts.delete(key);
   }
@@ -5979,6 +6020,9 @@ function clearIndexCaches(indexKey) {
   }
   for (const key of [...multiDayUpgradeInFlight.keys()]) {
     if (key.startsWith(`${indexKey}:`)) multiDayUpgradeInFlight.delete(key);
+  }
+  for (const key of [...canonicalMultiDayInFlight.keys()]) {
+    if (key.startsWith(`${indexKey}:`)) canonicalMultiDayInFlight.delete(key);
   }
   indexCacheGeneration.set(indexKey, (indexCacheGeneration.get(indexKey) || 0) + 1);
 }
@@ -6349,6 +6393,9 @@ const server = http.createServer(async (req, res) => {
       }
       for (const key of [...multiDayUpgradeInFlight.keys()]) {
         if (key.startsWith('ai:')) multiDayUpgradeInFlight.delete(key);
+      }
+      for (const key of [...canonicalMultiDayInFlight.keys()]) {
+        if (key.startsWith('ai:')) canonicalMultiDayInFlight.delete(key);
       }
       indexCacheGeneration.set('ai', (indexCacheGeneration.get('ai') || 0) + 1);
       aiHistoryCache.clear();
@@ -7090,6 +7137,8 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     multiDayHistoryCutoff,
     sliceMultiDayRows,
     projectMultiDayPayload,
+    __previousCloseCache: indexPreviousCloseCache,
+    __multiDayCache: multiDayPayloadCache,
     __setContexts(value) {
       contexts = value;
     },

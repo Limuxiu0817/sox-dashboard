@@ -632,6 +632,125 @@ function testAiFullStopsOnCompletedUsDay() {
   assert.ok(sector.every((row) => row.dayKey <= '2026-12-14'));
 }
 
+function testProjectMultiDayPayloadStatsPerSlice() {
+  const rows = [
+    { dayKey: '2026-12-08', ts: 1, close: 10105.4, time: '2026-12-08 10:00:00' },
+    { dayKey: '2026-12-09', ts: 2, close: 5000, time: '2026-12-09 10:00:00' },
+    { dayKey: '2026-12-11', ts: 3, close: 9100, time: '2026-12-11 10:00:00' },
+    { dayKey: '2026-12-14', ts: 4, close: 8886.08, time: '2026-12-14 16:00:00' },
+    { dayKey: '2026-12-14', ts: 5, close: 9327.35, time: '2026-12-14 19:59:00' }
+  ];
+  const canonical = {
+    index: 'sox',
+    rows,
+    price: 9327.35,
+    preClose: 8886.08,
+    rangeHigh: 10105.4,
+    rangeLow: 5000,
+    averagePrice: 8483.766,
+    amplitude: 50,
+    aiSectorSeries: [
+      {
+        key: 'compute',
+        name: '算力',
+        level: 10,
+        changePct: 1,
+        rows: [
+          { dayKey: '2026-12-08', ts: 1, close: 1100 },
+          { dayKey: '2026-12-14', ts: 5, close: 1050 }
+        ]
+      }
+    ],
+    source: '富途成分股历史合成 · 基准 8886.08 · 最近10个交易日'
+  };
+  const three = server.projectMultiDayPayload(canonical, 3);
+  const threeCloses = three.rows.map((row) => row.close);
+  closeTo(three.rangeHigh, Math.max(...threeCloses));
+  closeTo(three.rangeLow, Math.min(...threeCloses));
+  closeTo(three.rangeHigh, 9327.35);
+  assert.ok(three.rangeHigh < 10105);
+  closeTo(
+    three.averagePrice,
+    threeCloses.reduce((sum, value) => sum + value, 0) / threeCloses.length
+  );
+  closeTo(
+    three.amplitude,
+    ((three.rangeHigh - three.rangeLow) / three.rows[0].close) * 100
+  );
+  assert.strictEqual(three.rows[three.rows.length - 1].time, '2026-12-14 19:59:00');
+  closeTo(three.price, 9327.35);
+  closeTo(three.preClose, 8886.08);
+  assert.deepStrictEqual(three.aiSectorSeries[0].rows.map((row) => row.dayKey), ['2026-12-14']);
+  closeTo(three.aiSectorSeries[0].level, 1050);
+  closeTo(three.aiSectorSeries[0].changePct, 5);
+
+  const ten = server.projectMultiDayPayload({ ...canonical, index: 'ai' }, 10);
+  closeTo(ten.rangeHigh, 10105.4);
+  closeTo(ten.rangeLow, 5000);
+  closeTo(ten.amplitude, ((10105.4 - 5000) / 1000) * 100);
+  closeTo(ten.aiSectorSeries[0].level, 1050);
+}
+
+function testRepairKeepsPreviousClose() {
+  const members = [{ symbol: 'NVDA' }];
+  server.__setContexts({
+    sox: { store: { NVDA: { marketCap: 1 } }, constituents: members }
+  });
+  server.__previousCloseCache.set('sox', {
+    price: 8886.08,
+    source: 'test',
+    updatedAt: '2026-12-15T00:00:00Z'
+  });
+  const canonicalKey = 'sox:v5:full:canonical:2026-12-15';
+  server.__multiDayCache.set(canonicalKey, {
+    timestamp: Date.now(),
+    payload: {
+      rows: [{ dayKey: '2026-12-15', ts: 9, close: 1, time: '2026-12-15 03:00:00' }],
+      partial: false,
+      price: 1
+    }
+  });
+  server.clearIndexCaches('sox');
+  assert.strictEqual(server.__previousCloseCache.get('sox').price, 8886.08);
+  assert.strictEqual(server.__multiDayCache.has(canonicalKey), false);
+  const history = {
+    NVDA: bars([
+      ['2026-12-11 16:00:00', 100],
+      ['2026-12-11 19:59:00', 108],
+      ['2026-12-14 16:00:00', 100],
+      ['2026-12-14 19:59:00', 110]
+    ])
+  };
+  const now = Date.parse('2026-12-15T06:00:00Z');
+  const full = withClock(now, () =>
+    server.buildAiHistoryComposite(
+      members,
+      history,
+      'full',
+      10,
+      true,
+      'sox',
+      null,
+      server.__previousCloseCache.get('sox').price
+    )
+  );
+  const payload = {
+    index: 'sox',
+    rows: full,
+    price: full[full.length - 1].close,
+    preClose: 8886.08,
+    previousRegularClose: 8886.08,
+    source: '富途成分股历史合成 · 基准 8886.08 · 最近10个交易日'
+  };
+  for (const days of [2, 3, 10]) {
+    const projected = server.projectMultiDayPayload(payload, days);
+    assert.strictEqual(projected.rows[projected.rows.length - 1].time, '2026-12-14 19:59:00');
+    closeTo(projected.price, payload.price);
+    closeTo(projected.preClose, 8886.08);
+    closeTo(projected.rangeHigh, Math.max(...projected.rows.map((row) => row.close)));
+  }
+}
+
 function testSelectMultiDayRowsDropsOpenSession() {
   const overnightNow = Date.parse('2026-12-15T03:40:00Z');
   const rows = [
@@ -683,5 +802,7 @@ testOtherPeriodsKeepTheirOwnClose();
 testOvernightMultiDayKeepsLiveSession();
 testCanonicalSliceSharesRightEdge();
 testMissingIndexBaseDoesNotScaleFrom1000();
+testProjectMultiDayPayloadStatsPerSlice();
+testRepairKeepsPreviousClose();
 testAiFullStopsOnCompletedUsDay();
 console.log('chart series merge tests passed');
