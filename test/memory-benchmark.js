@@ -138,7 +138,28 @@ async function runChild() {
       throw new Error(`${indexKey} multi-day composite returned no rows`);
     }
   }
-  peak = Math.max(peak, rssMb());
+  // Keep both expanded baskets resident alongside the streamed snapshot.
+  const baskets = {};
+  const end = Date.parse('2026-12-19T01:00:00Z');
+  const realNow = Date.now;
+  Date.now = () => end;
+  for (const index of ['sox', 'ndx']) {
+    const members = Array.from({ length: 12 }, (_, i) => ({ symbol: 'M' + i }));
+    const rows = {};
+    for (const { symbol } of members) {
+      rows[symbol] = Array.from({ length: 18000 }, (_, i) => ({
+        ts: end - (18000 - i) * 60000, close: 100 + i % 5 / 100
+      }));
+    }
+    baskets[index] = { members, rows };
+    server.__historyCache.set(index, baskets[index]);
+    const curve = server.calibratedIndexRows(index, baskets[index], 'full', 10,
+      { '2026-12-18': 10000 });
+    if (curve.length < 10000) throw new Error('incomplete calibrated benchmark');
+  }
+  Date.now = realNow;
+  peak = Math.max(peak, rssMb(), process.resourceUsage().maxRSS / 1024);
+  if (peak >= 650) throw new Error('RSS exceeded budget: ' + peak);
   clearInterval(timer);
   const result = {
     snapshotFile,
