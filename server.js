@@ -506,7 +506,7 @@ const INDEX_DEFS = {
   top10: {
     key: 'top10',
     label: 'TOP15',
-    title: '全美股 · 实时总市值前十五',
+    title: '全美股 · 总市值前十五',
     eyebrow: '零点波动 · US Market Cap Leaders · Top 15',
     constituentsFile: TOP10_CONSTITUENTS_FILE,
     snapshotFile: TOP10_SNAPSHOT_FILE,
@@ -1750,6 +1750,19 @@ function num(value) {
 function pct(base, value) {
   if (!base || !value) return null;
   return ((value - base) / base) * 100;
+}
+
+function positivePrice(value) {
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function stockPriceRanges(stock) {
+  return {
+    historyHigh: positivePrice(round(stock.historyHigh, 3)),
+    historyLow: positivePrice(round(stock.historyLow, 3)),
+    week52High: positivePrice(stock.week52High),
+    week52Low: positivePrice(stock.week52Low)
+  };
 }
 
 function round(value, digits = 2) {
@@ -5630,8 +5643,8 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
         declines: null,
         unchanged: null,
         constituentCount: history.members.length,
-        week52High: yearRange?.high ?? null,
-        week52Low: yearRange?.low ?? null,
+        week52High: positivePrice(yearRange?.high),
+        week52Low: positivePrice(yearRange?.low),
         yearRangeSource: yearRange?.source ?? null,
         yearRangeUpdatedAt: yearRange?.updatedAt ?? null,
         source: `富途成分股历史合成 · 基准 ${
@@ -5707,8 +5720,8 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
     declines: null,
     unchanged: null,
     constituentCount: contexts[indexKey]?.constituents?.length ?? null,
-    week52High: yearRange?.high ?? null,
-    week52Low: yearRange?.low ?? null,
+    week52High: positivePrice(yearRange?.high),
+    week52Low: positivePrice(yearRange?.low),
     yearRangeSource: yearRange?.source ?? null,
     yearRangeUpdatedAt: yearRange?.updatedAt ?? null,
     source: `${windowData.source} · 最近${selected.dates.length}个交易日`,
@@ -6740,8 +6753,7 @@ const server = http.createServer(async (req, res) => {
           marketCapCurrency:
             raw.marketCapCurrency || (marketForSymbol(item.symbol) === 'HK' ? 'HKD' : 'USD'),
           market: raw.market || marketForSymbol(item.symbol),
-          historyHigh: round(raw.historyHigh, 3),
-          historyLow: round(raw.historyLow, 3),
+          ...stockPriceRanges(raw),
           regular: raw.regular || sessionValue(),
           pre: raw.pre || sessionValue(),
           post: raw.post || sessionValue(),
@@ -7514,8 +7526,8 @@ const server = http.createServer(async (req, res) => {
         declines,
         unchanged,
         constituentCount: stockContext?.constituents?.length ?? null,
-        week52High: yearRange?.high ?? null,
-        week52Low: yearRange?.low ?? null,
+        week52High: positivePrice(yearRange?.high),
+        week52Low: positivePrice(yearRange?.low),
         yearHigh: yearRange?.high ?? null,
         yearLow: yearRange?.low ?? null,
         yearRangeSource: yearRange?.source ?? null,
@@ -7546,7 +7558,8 @@ const server = http.createServer(async (req, res) => {
     try {
       await refreshData(requestedIndex);
       const stocks = ctx.constituents.map((item) => ({
-        ...(ctx.store[item.symbol] || { symbol: item.symbol }),
+        ...ctx.store[item.symbol],
+        ...stockPriceRanges(ctx.store[item.symbol] || {}),
         symbol: item.symbol
       }));
       sendJson(res, { ok: true, ...ctx.status, stocks });
@@ -7611,6 +7624,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 
 if (process.env.SOX_SKIP_LISTEN === '1') {
   module.exports = {
+    stockPriceRanges,
     mergeIndexSeries,
     seriesStartsLate,
     rememberSessionSeries,

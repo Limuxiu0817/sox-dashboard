@@ -432,10 +432,11 @@ function renderTable() {
     PERIOD_KEYS.forEach((key) => {
       updateMetric(entry.cells.periods[key], stock[key], key === state.sortKey);
     });
-    setFigure(entry.cells.liveValue, formatPrice(stock.full?.price));
-    const displayedChange = PERIOD_KEYS.includes(state.sortKey)
-      ? stock[state.sortKey]?.changePct
-      : stock.full?.changePct;
+    const quote = stock[indexChartPeriodKey()];
+    const price = [quote?.price, stock.full?.price, stock.regular?.price]
+      .find(value => Number.isFinite(value) && value > 0);
+    setFigure(entry.cells.liveValue, formatPrice(price));
+    const displayedChange = quote?.changePct;
     entry.cells.price.className = `price-col live-${metricClass(displayedChange)}`;
     const timeLabel =
       state.sortKey === 'marketCap'
@@ -496,7 +497,6 @@ function formatHkTime(timestamp) {
 }
 
 function indexChartPeriodKey() {
-  if (state.indexMultiDay) return 'full';
   if (state.sortKey === 'marketCap') return 'full';
   if (PERIOD_KEYS.includes(state.sortKey)) return state.sortKey;
   return chooseDefaultSort();
@@ -517,14 +517,16 @@ const REPLAY_DAY_FORMATTER = new Intl.DateTimeFormat('en-US', {
 
 function viewTitleText() {
   const code = INDEX_CODES[state.indexKey] || 'SOX';
-  if (state.indexMultiDay) return `${code} · ${state.indexDays}日`;
+  if (state.indexMultiDay) return `${code} · ${PERIOD_NAMES[indexChartPeriodKey()]} · ${state.indexDays}日`;
   const sessionName =
     state.sortKey === 'marketCap' ? '总市值' : PERIOD_NAMES[indexChartPeriodKey()] || '全天';
   return `${code} · ${sessionName}`;
 }
 
 function syncViewTitle() {
-  if (els.viewTitle) els.viewTitle.textContent = viewTitleText();
+  const title = viewTitleText();
+  if (els.viewTitle) els.viewTitle.textContent = title;
+  document.getElementById('phoneMultiDayTitle').textContent = title;
   if (els.indexChartPeriod) {
     els.indexChartPeriod.textContent = state.indexMultiDay
       ? `${state.indexDays}日`
@@ -554,6 +556,9 @@ function replayDateLabel(payload) {
 }
 
 function formatMarketNotice(payload) {
+  if (state.indexMultiDay && state.data?.session === 'closed') {
+    return CLOSED_REPLAY_WARNING;
+  }
   const warning = payload?.warning || '';
   if (!warning) return '';
   if (warning === CLOSED_REPLAY_WARNING || warning.startsWith('当前休市，展示最近交易日')) {
@@ -570,7 +575,7 @@ function applyMarketNotice(payload) {
 }
 
 function viewIsLive() {
-  if (state.indexMultiDay) return false;
+  if (state.indexMultiDay || state.data?.session === 'closed') return false;
   if (state.indexKey === 'top10') return Boolean(state.data?.marketOpen);
   if (state.indexChartMeta && typeof state.indexChartMeta.tradingDay === 'boolean') {
     return state.indexChartMeta.tradingDay;
@@ -618,8 +623,7 @@ function resetIndexChart(message) {
   els.indexChartEnd.textContent = '--:--';
   els.indexChartMessage.textContent = message || '正在读取指数分时…';
   els.indexChartMessage.hidden = !message;
-  els.indexMarketNotice.hidden = true;
-  els.indexMarketNotice.textContent = '';
+  applyMarketNotice(null);
   els.aiSectorLegend.hidden = true;
   els.aiSectorLegend.replaceChildren();
   const ctx = els.indexChart.getContext('2d');
@@ -1651,7 +1655,7 @@ function renderStatus() {
   if (els.pageTitle) els.pageTitle.textContent = data.indexTitle || '--';
   els.sourceName.textContent = data.source || '--';
   els.sourceDot.className = 'source-dot';
-  if (data.futuConnected) els.sourceDot.classList.add('connected');
+  if (data.futuConnected && data.session !== 'closed') els.sourceDot.classList.add('connected');
   if (data.error) els.sourceDot.classList.add('error');
 
   els.etTime.textContent = data.etTime || '--';
@@ -1832,14 +1836,14 @@ const PHONE_PAGES = {
   },
   top10: {
     kicker: 'ZERO POINT WAVE · MARKET CAP',
-    title: '全美股 · 实时总市值前十五',
-    subtitle: '实时总市值排名 · 个人数据观察',
+    title: '全美股 · 总市值前十五',
+    subtitle: '总市值排名 · 个人数据观察',
     listTitle: '美股市值前十五'
   }
 };
 
 function phoneListSubtitle() {
-  if (state.indexKey === 'top10' || state.sortKey === 'marketCap') return '按实时总市值从高到低';
+  if (state.indexKey === 'top10' || state.sortKey === 'marketCap') return '按总市值从高到低';
   const period = PERIOD_NAMES[state.sortKey] || '盘中';
   if (state.indexKey === 'ai') return `自建等权 · ${period}涨跌幅`;
   return `${period}涨跌幅`;
@@ -1860,9 +1864,11 @@ function renderPhoneChrome() {
   if (els.phoneEtTime) els.phoneEtTime.textContent = state.data.etTime || '--:--';
   if (els.phoneSession) els.phoneSession.textContent = state.data.sessionLabel || '--';
   if (els.phoneRefreshHint) {
-    els.phoneRefreshHint.textContent = state.data.lastUpdated
-      ? `${Math.max(1, Number(state.data.nextRefreshIn) || 1)} 秒刷新`
-      : '等待数据';
+    els.phoneRefreshHint.textContent = state.data.session === 'closed'
+      ? '休市回放'
+      : state.data.lastUpdated
+        ? `${Math.max(1, Number(state.data.nextRefreshIn) || 1)} 秒刷新`
+        : '等待数据';
   }
 }
 
@@ -2010,7 +2016,7 @@ function selectDaySpan(days) {
   if (!state.indexMultiDay) {
     if (PERIOD_KEYS.includes(state.sortKey)) state.periodSortKey = state.sortKey;
     state.indexMultiDay = true;
-    state.sortKey = 'full';
+    state.sortKey = indexChartPeriodKey();
     state.periodAsc = false;
     state.marketCapAsc = false;
   }
