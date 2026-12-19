@@ -56,10 +56,11 @@ function testRolloverArchivesWalkedMinutes() {
   };
   server.rolloverMinuteSeries(stock, '2026-12-05');
   assert.strictEqual(stock.minutes, null);
-  assert.strictEqual(stock.minuteHistory['2026-12-04'].overnight[0].price, 10);
+  const archived = server.unpackMinuteSeries(stock.minuteHistory['2026-12-04'].overnight);
+  assert.strictEqual(archived[0].price, 10);
   assert.strictEqual(server.collectStockMinutePoints(stock, 'overnight')[0].price, 10);
   server.rolloverMinuteSeries(stock, '2026-12-05');
-  assert.strictEqual(stock.minuteHistory['2026-12-04'].overnight.length, 1);
+  assert.strictEqual(server.unpackMinuteSeries(stock.minuteHistory['2026-12-04'].overnight).length, 1);
 }
 
 function testHistoricalBoundsUseWalkedMinutes() {

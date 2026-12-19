@@ -4,7 +4,8 @@ const path = require('path');
 const net = require('net');
 const zlib = require('zlib');
 const stream = require('stream');
-const { execFile, spawn } = require('child_process');
+const { execFile, spawn, spawnSync } = require('child_process');
+const { StringDecoder } = require('string_decoder');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -14,7 +15,8 @@ const NDX_SNAPSHOT_FILE = path.join(DATA_DIR, 'ndx_snapshots.json');
 const TOP10_SNAPSHOT_FILE = path.join(DATA_DIR, 'top10_snapshots.json');
 const AI_SNAPSHOT_FILE = path.join(DATA_DIR, 'ai_snapshots.json');
 const ALL_TIME_META_FILE = path.join(DATA_DIR, 'all_time_meta.json');
-const MINUTE_SNAPSHOT_FILE = path.join(DATA_DIR, 'minute_snapshots.json.gz');
+const MINUTE_SNAPSHOT_FILE =
+  process.env.MINUTE_SNAPSHOT_FILE || path.join(DATA_DIR, 'minute_snapshots.json.gz');
 const INDEX_TREND_SNAPSHOT_FILE = path.join(DATA_DIR, 'index_trend_snapshots.json.gz');
 const INDEX_PRECLOSE_FILE = path.join(DATA_DIR, 'index_previous_close.json');
 const INDEX_YEAR_RANGE_FILE = path.join(DATA_DIR, 'index_year_range.json');
@@ -790,40 +792,711 @@ let minuteSnapshot = { indexes: {} };
 let minutePersistTimestamp = 0;
 const MINUTE_PERSIST_MS = Number(process.env.MINUTE_PERSIST_MS || 120000);
 let minutePersistInFlight = false;
+const MINUTE_PERIODS = ['pre', 'regular', 'post', 'overnight'];
+// 多日线最多 10 个交易日，再留 2 个交易日缓冲，覆盖周末和假日回放。
+const MINUTE_HISTORY_KEEP_DATES = 12;
+const MINUTE_HISTORY_KEEP_MS = 20 * 86400000;
+const MINUTE_PERIOD_CAP = {
+  pre: 360,
+  regular: 420,
+  post: 280,
+  overnight: 520
+};
 
-function loadMinuteSnapshots() {
+function compactMinutePoint(point) {
+  const timestamp = Number(point?.timestamp);
+  const price = Number(point?.price);
+  if (!Number.isFinite(timestamp) || !Number.isFinite(price)) return null;
+  const changePct = Number(point?.changePct);
+  return {
+    timestamp,
+    price,
+    changePct: Number.isFinite(changePct) ? changePct : null
+  };
+}
+
+function isPackedMinuteSeries(series) {
+  return Boolean(
+    series &&
+      !Array.isArray(series) &&
+      Number.isFinite(series.n) &&
+      series.timestamp &&
+      series.price
+  );
+}
+
+function unpackMinuteSeries(series) {
+  if (!series) return [];
+  if (Array.isArray(series)) return series;
+  if (!isPackedMinuteSeries(series)) return [];
+  const out = new Array(series.n);
+  for (let index = 0; index < series.n; index += 1) {
+    const changePct = series.changePct ? series.changePct[index] : NaN;
+    out[index] = {
+      timestamp: series.timestamp[index],
+      price: series.price[index],
+      changePct: Number.isFinite(changePct) ? changePct : null
+    };
+  }
+  return out;
+}
+
+function packMinuteSeries(series) {
+  const points = Array.isArray(series) ? series : unpackMinuteSeries(series);
+  const timestamp = new Float64Array(points.length);
+  const price = new Float64Array(points.length);
+  const changePct = new Float32Array(points.length);
+  for (let index = 0; index < points.length; index += 1) {
+    timestamp[index] = points[index].timestamp;
+    price[index] = points[index].price;
+    changePct[index] = Number.isFinite(points[index].changePct) ? points[index].changePct : NaN;
+  }
+  return { n: points.length, timestamp, price, changePct };
+}
+
+function compactMinuteSeries(series, period) {
+  const source = unpackMinuteSeries(series);
+  if (!source.length) return [];
+  const clean = [];
+  let lastMinute = null;
+  let sorted = true;
+  for (const point of source) {
+    const compact = compactMinutePoint(point);
+    if (!compact) continue;
+    const minute = Math.floor(compact.timestamp / 60000);
+    if (lastMinute !== null && minute < lastMinute) {
+      sorted = false;
+      break;
+    }
+    if (minute === lastMinute) clean[clean.length - 1] = compact;
+    else clean.push(compact);
+    lastMinute = minute;
+  }
+  const normalized = sorted
+    ? clean
+    : (() => {
+        const byMinute = new Map();
+        for (const point of source) {
+          const compact = compactMinutePoint(point);
+          if (!compact) continue;
+          byMinute.set(Math.floor(compact.timestamp / 60000), compact);
+        }
+        return [...byMinute.values()].sort((a, b) => a.timestamp - b.timestamp);
+      })();
+  const cap = MINUTE_PERIOD_CAP[period] || 1000;
+  return normalized.length > cap ? normalized.slice(-cap) : normalized;
+}
+
+function packMinuteBucket(bucket) {
+  const cleaned = cleanMinuteBucket(bucket);
+  if (!cleaned) return null;
+  const packed = {};
+  for (const period of MINUTE_PERIODS) {
+    if (cleaned[period]?.length) packed[period] = packMinuteSeries(cleaned[period]);
+  }
+  return Object.keys(packed).length ? packed : null;
+}
+
+function persistMinutePoint(point) {
+  const compact = compactMinutePoint(point);
+  if (!compact) return null;
+  return {
+    timestamp: compact.timestamp,
+    time: point?.time || new Date(compact.timestamp).toISOString(),
+    price: compact.price,
+    changePct: compact.changePct
+  };
+}
+
+function pruneMinuteHistory(minuteHistory, keepDates = MINUTE_HISTORY_KEEP_DATES, now = Date.now()) {
+  if (!minuteHistory || typeof minuteHistory !== 'object') return {};
+  const cutoff = now - MINUTE_HISTORY_KEEP_MS;
+  const kept = {};
+  const dates = Object.keys(minuteHistory)
+    .filter((tradeDate) => /^\d{4}-\d{2}-\d{2}$/.test(tradeDate))
+    .sort();
+  for (const tradeDate of dates) {
+    const dayTs = Date.parse(`${tradeDate}T00:00:00Z`);
+    if (Number.isFinite(dayTs) && dayTs < cutoff) continue;
+    const bucket = minuteHistory[tradeDate];
+    const packed =
+      bucket && MINUTE_PERIODS.some((period) => isPackedMinuteSeries(bucket[period]))
+        ? bucket
+        : packMinuteBucket(bucket);
+    if (packed) kept[tradeDate] = packed;
+  }
+  const keptDates = Object.keys(kept).sort();
+  while (keptDates.length > keepDates) {
+    delete kept[keptDates.shift()];
+  }
+  return kept;
+}
+
+function pruneStockMinuteSeries(stock, now = Date.now()) {
+  if (!stock || typeof stock !== 'object') return stock;
+  if (stock.minutes) {
+    stock.minutes = cleanMinuteBucket(stock.minutes) || {
+      pre: [],
+      regular: [],
+      post: [],
+      overnight: []
+    };
+  }
+  if (stock.minuteHistory) {
+    const pruned = pruneMinuteHistory(stock.minuteHistory, MINUTE_HISTORY_KEEP_DATES, now);
+    stock.minuteHistory = Object.keys(pruned).length ? pruned : undefined;
+  }
+  return stock;
+}
+
+function compactMinuteSnapshotEntry(entry, now = Date.now()) {
+  if (!entry || typeof entry !== 'object') return null;
+  const minutes = packMinuteBucket(entry.minutes);
+  const minuteHistory = pruneMinuteHistory(entry.minuteHistory, MINUTE_HISTORY_KEEP_DATES, now);
+  if (!minutes && !Object.keys(minuteHistory).length) return null;
+  return {
+    tradeDate: entry.tradeDate || null,
+    minutes: minutes || undefined,
+    minuteHistory: Object.keys(minuteHistory).length ? minuteHistory : undefined
+  };
+}
+
+function parseMinuteSnapshotEntryText(text, now = Date.now()) {
+  let index = 0;
+  const skipWs = () => {
+    while (index < text.length && (text[index] === ' ' || text[index] === '\n' || text[index] === '\r' || text[index] === '\t')) {
+      index += 1;
+    }
+  };
+  const parseString = () => {
+    if (text[index] !== '"') throw new Error('invalid string');
+    const start = index;
+    index += 1;
+    let escaped = false;
+    while (index < text.length) {
+      const ch = text[index];
+      index += 1;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') return JSON.parse(text.slice(start, index));
+    }
+    throw new Error('unterminated string');
+  };
+  const parseNumber = () => {
+    const start = index;
+    if (text[index] === '-') index += 1;
+    while (index < text.length && /[0-9.eE+-]/.test(text[index])) index += 1;
+    return Number(text.slice(start, index));
+  };
+  const skipValue = () => {
+    skipWs();
+    const ch = text[index];
+    if (ch === '"') {
+      parseString();
+      return;
+    }
+    if (ch === '{') {
+      index += 1;
+      skipWs();
+      if (text[index] === '}') {
+        index += 1;
+        return;
+      }
+      while (index < text.length) {
+        skipWs();
+        parseString();
+        skipWs();
+        if (text[index] !== ':') throw new Error('invalid object');
+        index += 1;
+        skipValue();
+        skipWs();
+        if (text[index] === ',') {
+          index += 1;
+          continue;
+        }
+        if (text[index] === '}') {
+          index += 1;
+          return;
+        }
+        throw new Error('invalid object');
+      }
+      throw new Error('unterminated object');
+    }
+    if (ch === '[') {
+      index += 1;
+      skipWs();
+      if (text[index] === ']') {
+        index += 1;
+        return;
+      }
+      while (index < text.length) {
+        skipValue();
+        skipWs();
+        if (text[index] === ',') {
+          index += 1;
+          continue;
+        }
+        if (text[index] === ']') {
+          index += 1;
+          return;
+        }
+        throw new Error('invalid array');
+      }
+      throw new Error('unterminated array');
+    }
+    if (ch === 't') index += 4;
+    else if (ch === 'f') index += 5;
+    else if (ch === 'n') index += 4;
+    else parseNumber();
+  };
+  const parsePointArray = (period) => {
+    skipWs();
+    if (text[index] !== '[') {
+      skipValue();
+      return null;
+    }
+    index += 1;
+    const timestamps = [];
+    const prices = [];
+    const changePcts = [];
+    skipWs();
+    if (text[index] === ']') {
+      index += 1;
+      return null;
+    }
+    while (index < text.length) {
+      skipWs();
+      if (text[index] !== '{') {
+        skipValue();
+      } else {
+        index += 1;
+        let timestamp = null;
+        let price = null;
+        let changePct = null;
+        skipWs();
+        if (text[index] !== '}') {
+          while (index < text.length) {
+            skipWs();
+            const key = parseString();
+            skipWs();
+            if (text[index] !== ':') throw new Error('invalid point');
+            index += 1;
+            skipWs();
+            if (key === 'timestamp' || key === 'price' || key === 'changePct') {
+              const value = text[index] === '"' ? Number(parseString()) : parseNumber();
+              if (key === 'timestamp') timestamp = value;
+              else if (key === 'price') price = value;
+              else changePct = value;
+            } else {
+              skipValue();
+            }
+            skipWs();
+            if (text[index] === ',') {
+              index += 1;
+              continue;
+            }
+            if (text[index] === '}') {
+              index += 1;
+              break;
+            }
+            throw new Error('invalid point');
+          }
+        } else {
+          index += 1;
+        }
+        if (Number.isFinite(timestamp) && Number.isFinite(price)) {
+          timestamps.push(timestamp);
+          prices.push(price);
+          changePcts.push(Number.isFinite(changePct) ? changePct : NaN);
+        }
+      }
+      skipWs();
+      if (text[index] === ',') {
+        index += 1;
+        continue;
+      }
+      if (text[index] === ']') {
+        index += 1;
+        break;
+      }
+      throw new Error('invalid point array');
+    }
+    if (!timestamps.length) return null;
+    const order = timestamps
+      .map((timestamp, pointIndex) => pointIndex)
+      .sort((a, b) => timestamps[a] - timestamps[b]);
+    const byMinute = new Map();
+    for (const pointIndex of order) {
+      byMinute.set(Math.floor(timestamps[pointIndex] / 60000), pointIndex);
+    }
+    const kept = [...byMinute.values()];
+    const cap = MINUTE_PERIOD_CAP[period] || 1000;
+    const sliced = kept.length > cap ? kept.slice(-cap) : kept;
+    const packed = {
+      n: sliced.length,
+      timestamp: new Float64Array(sliced.length),
+      price: new Float64Array(sliced.length),
+      changePct: new Float32Array(sliced.length)
+    };
+    for (let i = 0; i < sliced.length; i += 1) {
+      const pointIndex = sliced[i];
+      packed.timestamp[i] = timestamps[pointIndex];
+      packed.price[i] = prices[pointIndex];
+      packed.changePct[i] = changePcts[pointIndex];
+    }
+    return packed;
+  };
+  const parseBucket = () => {
+    skipWs();
+    if (text[index] !== '{') {
+      skipValue();
+      return null;
+    }
+    index += 1;
+    const bucket = {};
+    skipWs();
+    if (text[index] === '}') {
+      index += 1;
+      return null;
+    }
+    while (index < text.length) {
+      skipWs();
+      const key = parseString();
+      skipWs();
+      if (text[index] !== ':') throw new Error('invalid bucket');
+      index += 1;
+      if (MINUTE_PERIODS.includes(key)) {
+        const series = parsePointArray(key);
+        if (series?.n) bucket[key] = series;
+      } else {
+        skipValue();
+      }
+      skipWs();
+      if (text[index] === ',') {
+        index += 1;
+        continue;
+      }
+      if (text[index] === '}') {
+        index += 1;
+        break;
+      }
+      throw new Error('invalid bucket');
+    }
+    return Object.keys(bucket).length ? bucket : null;
+  };
+
+  skipWs();
+  if (text[index] !== '{') throw new Error('invalid entry');
+  index += 1;
+  let tradeDate = null;
+  let minutes = null;
+  let minuteHistory = {};
+  skipWs();
+  if (text[index] !== '}') {
+    while (index < text.length) {
+      skipWs();
+      const key = parseString();
+      skipWs();
+      if (text[index] !== ':') throw new Error('invalid entry');
+      index += 1;
+      if (key === 'tradeDate') {
+        skipWs();
+        tradeDate = text[index] === '"' ? parseString() : null;
+        if (tradeDate == null) skipValue();
+      } else if (key === 'minutes') {
+        minutes = parseBucket();
+      } else if (key === 'minuteHistory') {
+        skipWs();
+        if (text[index] !== '{') skipValue();
+        else {
+          index += 1;
+          skipWs();
+          if (text[index] !== '}') {
+            while (index < text.length) {
+              skipWs();
+              const dateKey = parseString();
+              skipWs();
+              if (text[index] !== ':') throw new Error('invalid history');
+              index += 1;
+              const bucket = parseBucket();
+              if (bucket) minuteHistory[dateKey] = bucket;
+              skipWs();
+              if (text[index] === ',') {
+                index += 1;
+                continue;
+              }
+              if (text[index] === '}') {
+                index += 1;
+                break;
+              }
+              throw new Error('invalid history');
+            }
+          } else {
+            index += 1;
+          }
+        }
+      } else {
+        skipValue();
+      }
+      skipWs();
+      if (text[index] === ',') {
+        index += 1;
+        continue;
+      }
+      if (text[index] === '}') {
+        index += 1;
+        break;
+      }
+      throw new Error('invalid entry');
+    }
+  }
+  const prunedHistory = pruneMinuteHistory(minuteHistory, MINUTE_HISTORY_KEEP_DATES, now);
+  if (!minutes && !Object.keys(prunedHistory).length) return null;
+  return {
+    tradeDate: tradeDate || null,
+    minutes: minutes || undefined,
+    minuteHistory: Object.keys(prunedHistory).length ? prunedHistory : undefined
+  };
+}
+
+function createMinuteSnapshotParser(now = Date.now()) {
+  const indexes = {};
+  let mode = 'seekIndexes';
+  let seek = '';
+  let currentIndex = null;
+  let currentKey = '';
+  let tokenParts = [];
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let collecting = null;
+
+  const takeToken = () => {
+    const text = tokenParts.join('');
+    tokenParts = [];
+    return text;
+  };
+
+  const finishSymbol = () => {
+    const token = takeToken();
+    if (!currentIndex || !currentKey) {
+      collecting = null;
+      return;
+    }
+    try {
+      const compacted = parseMinuteSnapshotEntryText(token, now);
+      if (compacted) {
+        indexes[currentIndex] = indexes[currentIndex] || {};
+        indexes[currentIndex][currentKey] = compacted;
+      }
+    } catch (err) {
+      console.error('解析分钟线缓存标的失败。', currentKey, err.message);
+    }
+    currentKey = '';
+    collecting = null;
+  };
+
+  const feedChar = (ch) => {
+    if (mode === 'seekIndexes') {
+      seek = (seek + ch).slice(-16);
+      if (seek.includes('"indexes"')) mode = 'seekIndexesColon';
+      return;
+    }
+    if (mode === 'seekIndexesColon') {
+      if (ch === ':') mode = 'seekIndexesBrace';
+      return;
+    }
+    if (mode === 'seekIndexesBrace') {
+      if (ch === '{') mode = 'indexes';
+      return;
+    }
+    if (mode === 'done') return;
+
+    if (collecting === 'key') {
+      tokenParts.push(ch);
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') {
+          inString = false;
+          currentKey = JSON.parse(takeToken());
+          collecting = 'colon';
+        }
+      } else if (ch === '"') {
+        inString = true;
+      }
+      return;
+    }
+    if (collecting === 'colon') {
+      if (ch === ':') collecting = 'valueStart';
+      return;
+    }
+    if (collecting === 'valueStart') {
+      if (ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t') return;
+      if (mode === 'indexes' && ch === '{') {
+        currentIndex = currentKey;
+        indexes[currentIndex] = indexes[currentIndex] || {};
+        currentKey = '';
+        collecting = null;
+        mode = 'symbols';
+        return;
+      }
+      tokenParts = [ch];
+      collecting = 'value';
+      inString = ch === '"';
+      escaped = false;
+      depth = ch === '{' || ch === '[' ? 1 : 0;
+      if (depth === 0 && ch !== '"') collecting = 'primitive';
+      return;
+    }
+    if (collecting === 'primitive') {
+      if (ch === ',' || ch === '}' || ch === ']' || ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t') {
+        if (mode === 'symbols') finishSymbol();
+        else tokenParts = [];
+        collecting = null;
+        if (ch === '}') {
+          if (mode === 'symbols') {
+            mode = 'indexes';
+            currentIndex = null;
+          } else if (mode === 'indexes') {
+            mode = 'done';
+          }
+        }
+        return;
+      }
+      tokenParts.push(ch);
+      return;
+    }
+    if (collecting === 'value') {
+      tokenParts.push(ch);
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        return;
+      }
+      if (ch === '"') {
+        inString = true;
+        return;
+      }
+      if (ch === '{' || ch === '[') depth += 1;
+      else if (ch === '}' || ch === ']') {
+        depth -= 1;
+        if (depth === 0) finishSymbol();
+      }
+      return;
+    }
+
+    if (ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t' || ch === ',') return;
+    if (ch === '}') {
+      if (mode === 'symbols') {
+        mode = 'indexes';
+        currentIndex = null;
+      } else if (mode === 'indexes') {
+        mode = 'done';
+      }
+      return;
+    }
+    if (ch === '"') {
+      tokenParts = ['"'];
+      collecting = 'key';
+      inString = true;
+      escaped = false;
+    }
+  };
+
+  return {
+    indexes,
+    feed(text) {
+      let index = 0;
+      while (index < text.length) {
+        if (collecting === 'value' && !inString && depth > 0) {
+          const start = index;
+          while (index < text.length) {
+            const ch = text[index];
+            index += 1;
+            if (inString) {
+              if (escaped) escaped = false;
+              else if (ch === '\\') escaped = true;
+              else if (ch === '"') inString = false;
+              continue;
+            }
+            if (ch === '"') {
+              inString = true;
+              continue;
+            }
+            if (ch === '{' || ch === '[') depth += 1;
+            else if (ch === '}' || ch === ']') {
+              depth -= 1;
+              if (depth === 0) {
+                tokenParts.push(text.slice(start, index));
+                finishSymbol();
+                break;
+              }
+            }
+          }
+          if (depth > 0) tokenParts.push(text.slice(start, index));
+          continue;
+        }
+        feedChar(text[index]);
+        index += 1;
+      }
+    }
+  };
+}
+
+async function readMinuteSnapshotStreaming(filePath, now = Date.now()) {
+  if (!fs.existsSync(filePath)) return {};
+  const input = fs.createReadStream(filePath);
+  const gunzip = zlib.createGunzip();
+  input.pipe(gunzip);
+  const parser = createMinuteSnapshotParser(now);
+  const decoder = new StringDecoder('utf8');
+  try {
+    for await (const chunk of gunzip) parser.feed(decoder.write(chunk));
+    parser.feed(decoder.end());
+  } finally {
+    input.destroy();
+    gunzip.destroy();
+  }
+  return parser.indexes;
+}
+
+async function loadMinuteSnapshots() {
   if (minuteSnapshotLoaded) return;
   minuteSnapshotLoaded = true;
   try {
-    if (!fs.existsSync(MINUTE_SNAPSHOT_FILE)) return;
-    const parsed = JSON.parse(zlib.gunzipSync(fs.readFileSync(MINUTE_SNAPSHOT_FILE)).toString('utf8'));
-    if (parsed && parsed.indexes && typeof parsed.indexes === 'object') {
-      minuteSnapshot = parsed;
-    }
+    minuteSnapshot = { indexes: await readMinuteSnapshotStreaming(MINUTE_SNAPSHOT_FILE) };
   } catch (err) {
+    minuteSnapshot = { indexes: {} };
     console.error('读取分钟线缓存失败。', err.message);
   }
 }
 
 function hydrateStoreMinutes(indexKey, store) {
-  loadMinuteSnapshots();
   const indexData = minuteSnapshot.indexes?.[indexKey];
   if (!indexData) return;
   for (const [symbol, entry] of Object.entries(indexData)) {
-    const stock = store[symbol];
-    if (!stock) continue;
+    const stock = store[symbol] || (store[symbol] = { symbol });
     if (entry?.minuteHistory && typeof entry.minuteHistory === 'object') {
-      stock.minuteHistory = { ...(stock.minuteHistory || {}), ...entry.minuteHistory };
+      stock.minuteHistory = pruneMinuteHistory({
+        ...(stock.minuteHistory || {}),
+        ...entry.minuteHistory
+      });
     }
-    if (!entry?.minutes) continue;
+    if (!entry?.minutes) {
+      pruneStockMinuteSeries(stock);
+      continue;
+    }
     const sameTradeDate =
       !stock.tradeDate || !entry.tradeDate || stock.tradeDate === entry.tradeDate;
     if (sameTradeDate) {
-      stock.minutes = entry.minutes;
+      stock.minutes = cleanMinuteBucket(entry.minutes);
     } else if (entry.tradeDate) {
       stock.minuteHistory = stock.minuteHistory || {};
-      stock.minuteHistory[entry.tradeDate] = entry.minutes;
+      stock.minuteHistory[entry.tradeDate] = packMinuteBucket(entry.minutes) || entry.minutes;
     }
+    pruneStockMinuteSeries(stock);
   }
   // 已经合并进 store，释放这份解析结果，避免它和 store 里被淘汰的旧日期一起常驻内存。
   delete minuteSnapshot.indexes[indexKey];
@@ -833,17 +1506,25 @@ function cleanMinuteBucket(bucket) {
   if (!bucket || typeof bucket !== 'object') return null;
   const minutes = {};
   let pointCount = 0;
-  for (const period of ['pre', 'regular', 'post', 'overnight']) {
-    const series = Array.isArray(bucket[period]) ? bucket[period] : [];
-    const clean = series
-      .filter((point) => Number.isFinite(point?.timestamp) && Number.isFinite(point?.price))
-      .slice(-1000);
+  for (const period of MINUTE_PERIODS) {
+    const clean = compactMinuteSeries(bucket[period], period);
     if (clean.length) {
       minutes[period] = clean;
       pointCount += clean.length;
     }
   }
   return pointCount ? minutes : null;
+}
+
+function persistMinuteBucket(bucket) {
+  const cleaned = cleanMinuteBucket(bucket);
+  if (!cleaned) return null;
+  const minutes = {};
+  for (const period of MINUTE_PERIODS) {
+    if (!cleaned[period]?.length) continue;
+    minutes[period] = cleaned[period].map(persistMinutePoint).filter(Boolean);
+  }
+  return Object.keys(minutes).length ? minutes : null;
 }
 
 function buildMinuteSnapshot() {
@@ -856,10 +1537,10 @@ function buildMinuteSnapshot() {
     const source = contexts[indexKey]?.store || {};
     const indexData = {};
     for (const [symbol, stock] of Object.entries(source)) {
-      const minutes = cleanMinuteBucket(stock?.minutes);
+      const minutes = persistMinuteBucket(stock?.minutes);
       const minuteHistory = {};
       for (const [tradeDate, bucket] of Object.entries(stock?.minuteHistory || {})) {
-        const cleaned = cleanMinuteBucket(bucket);
+        const cleaned = persistMinuteBucket(bucket);
         if (cleaned) minuteHistory[tradeDate] = cleaned;
       }
       if (!minutes && !Object.keys(minuteHistory).length) continue;
@@ -884,10 +1565,10 @@ function* minuteSnapshotChunks() {
     firstIndex = false;
     let firstSymbol = true;
     for (const [symbol, stock] of Object.entries(source)) {
-      const minutes = cleanMinuteBucket(stock?.minutes);
+      const minutes = persistMinuteBucket(stock?.minutes);
       const minuteHistory = {};
       for (const [tradeDate, bucket] of Object.entries(stock?.minuteHistory || {})) {
-        const cleaned = cleanMinuteBucket(bucket);
+        const cleaned = persistMinuteBucket(bucket);
         if (cleaned) minuteHistory[tradeDate] = cleaned;
       }
       if (!minutes && !Object.keys(minuteHistory).length) continue;
@@ -936,18 +1617,40 @@ function persistMinuteSnapshots() {
   );
 }
 
+function writeMinuteSnapshotJsonSync(targetFile) {
+  const fd = fs.openSync(targetFile, 'w');
+  try {
+    for (const chunk of minuteSnapshotChunks()) fs.writeSync(fd, chunk);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function persistMinuteSnapshotsSync() {
   if (!contexts) return;
+  const tempJson = `${MINUTE_SNAPSHOT_FILE}.json.tmp`;
+  const tempFile = `${MINUTE_SNAPSHOT_FILE}.tmp`;
   try {
     ensureDirs();
-    const compressed = zlib.gzipSync(Buffer.from(JSON.stringify(buildMinuteSnapshot())), {
-      level: 6
+    writeMinuteSnapshotJsonSync(tempJson);
+    const gzipResult = spawnSync('gzip', ['-c', '-6', tempJson], {
+      maxBuffer: 64 * 1024 * 1024
     });
-    const tempFile = `${MINUTE_SNAPSHOT_FILE}.tmp`;
-    fs.writeFileSync(tempFile, compressed);
+    if (gzipResult.status === 0 && gzipResult.stdout?.length) {
+      fs.writeFileSync(tempFile, gzipResult.stdout);
+    } else {
+      const compressed = zlib.gzipSync(fs.readFileSync(tempJson), { level: 6 });
+      fs.writeFileSync(tempFile, compressed);
+    }
     fs.renameSync(tempFile, MINUTE_SNAPSHOT_FILE);
   } catch (err) {
     console.error('退出前保存分钟线缓存失败。', err.message);
+  } finally {
+    try {
+      if (fs.existsSync(tempJson)) fs.unlinkSync(tempJson);
+    } catch {
+      // ignore cleanup failures during shutdown
+    }
   }
 }
 
@@ -1548,9 +2251,8 @@ function rolloverMinuteSeries(stock, nextTradeDate) {
   if (!stock.tradeDate || stock.tradeDate === nextTradeDate) return;
   if (stock.minutes) {
     stock.minuteHistory = stock.minuteHistory || {};
-    stock.minuteHistory[stock.tradeDate] = stock.minutes;
-    const dates = Object.keys(stock.minuteHistory).sort();
-    while (dates.length > 8) delete stock.minuteHistory[dates.shift()];
+    stock.minuteHistory[stock.tradeDate] = cleanMinuteBucket(stock.minutes) || stock.minutes;
+    stock.minuteHistory = pruneMinuteHistory(stock.minuteHistory);
   }
   stock.minutes = null;
 }
@@ -1561,10 +2263,10 @@ function collectStockMinutePoints(stock, period) {
     if (!Array.isArray(points)) return;
     for (const point of points) series.push(point);
   };
-  push(stock?.minutes?.[period]);
+  push(unpackMinuteSeries(stock?.minutes?.[period]));
   const history = stock?.minuteHistory;
   if (history && typeof history === 'object') {
-    for (const bucket of Object.values(history)) push(bucket?.[period]);
+    for (const bucket of Object.values(history)) push(unpackMinuteSeries(bucket?.[period]));
   }
   return series;
 }
@@ -1593,11 +2295,11 @@ function appendMinutePoint(stock, period, price, changePct, timestamp) {
   }
   series.push({
     timestamp: now,
-    time: new Date(now).toISOString(),
     price: round(price, 3),
     changePct: round(changePct, 2)
   });
-  if (series.length > 1000) series.shift();
+  const cap = MINUTE_PERIOD_CAP[period] || 1000;
+  if (series.length > cap) series.splice(0, series.length - cap);
 }
 
 function mergeFutu(stock, row, session, etLabel, list, now) {
@@ -3078,7 +3780,7 @@ function indexMinuteCoverage(indexKey, period, timestamps, targetCandidates = 8)
   const ctx = contexts[indexKey];
   const coveredSymbols = (ctx?.constituents || []).filter(
     (item) =>
-      (ctx?.store?.[item.symbol]?.minutes?.[period] || []).length > 1
+              unpackMinuteSeries(ctx?.store?.[item.symbol]?.minutes?.[period]).length > 1
   ).length;
   const memberCoverage = ctx?.constituents?.length
     ? coveredSymbols / ctx.constituents.length
@@ -3115,7 +3817,7 @@ async function hydrateIndexMinuteSeries(indexKey, period, limit = 8, referenceTs
   }
   const currentTimes = new Set();
   for (const item of ctx.constituents) {
-    const points = ctx.store[item.symbol]?.minutes?.[period] || [];
+    const points = unpackMinuteSeries(ctx.store[item.symbol]?.minutes?.[period]);
     for (const point of points) {
       if (Number.isFinite(point.timestamp)) currentTimes.add(point.timestamp);
     }
@@ -3136,8 +3838,8 @@ async function hydrateIndexMinuteSeries(indexKey, period, limit = 8, referenceTs
     const candidates = ctx.constituents
       .map((item) => ctx.store[item.symbol] || { symbol: item.symbol })
       .sort((a, b) => {
-        const aCovered = (a.minutes?.[period] || []).length > 1 ? 1 : 0;
-        const bCovered = (b.minutes?.[period] || []).length > 1 ? 1 : 0;
+        const aCovered = unpackMinuteSeries(a.minutes?.[period]).length > 1 ? 1 : 0;
+        const bCovered = unpackMinuteSeries(b.minutes?.[period]).length > 1 ? 1 : 0;
         return aCovered - bCovered || (b.marketCap || 0) - (a.marketCap || 0);
       })
       .slice(0, limit);
@@ -3159,7 +3861,7 @@ async function hydrateIndexMinuteSeries(indexKey, period, limit = 8, referenceTs
             : rows[0].open || rows[0].close;
         if (!Number.isFinite(basePrice) || !basePrice) return;
         const byTime = new Map();
-        for (const point of stock.minutes?.[period] || []) {
+        for (const point of unpackMinuteSeries(stock.minutes?.[period])) {
           if (Number.isFinite(point.timestamp)) byTime.set(point.timestamp, point);
         }
         for (const row of rows) {
@@ -3173,8 +3875,9 @@ async function hydrateIndexMinuteSeries(indexKey, period, limit = 8, referenceTs
           });
         }
         stock.minutes = stock.minutes || { pre: [], regular: [], post: [], overnight: [] };
-        stock.minutes[period] = [...byTime.values()].sort(
-          (a, b) => a.timestamp - b.timestamp
+        stock.minutes[period] = compactMinuteSeries(
+          [...byTime.values()].sort((a, b) => a.timestamp - b.timestamp),
+          period
         );
       })
     );
@@ -3250,7 +3953,7 @@ async function hydrateAiMinuteSeries(period) {
         num(rows[0].close);
       if (!Number.isFinite(basePrice) || basePrice <= 0) return false;
       const byTime = new Map();
-      for (const point of stock.minutes?.[period] || []) {
+      for (const point of unpackMinuteSeries(stock.minutes?.[period])) {
         if (Number.isFinite(point.timestamp) && Number.isFinite(point.price)) {
           byTime.set(point.timestamp, point);
         }
@@ -3281,7 +3984,7 @@ async function hydrateAiMinuteSeries(period) {
         post: [],
         overnight: []
       };
-      stock.minutes[period] = sorted;
+      stock.minutes[period] = compactMinuteSeries(sorted, period);
       return true;
     })
   )
@@ -3753,6 +4456,43 @@ const allTimeMetaInFlight = new Map();
 const allTimeMetaMisses = new Map();
 const klineCache = new Map();
 let allTimeCacheLoaded = false;
+
+function rememberBoundedCache(map, key, value, maxEntries) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
+
+function historyMapHasRows(rows) {
+  return Object.values(rows || {}).some((series) => Array.isArray(series) && series.length > 0);
+}
+
+function compactHistoryRows(rows, market = 'US') {
+  const byTs = new Map();
+  const cutoff = Date.now() - MINUTE_HISTORY_KEEP_MS;
+  for (const row of rows || []) {
+    const ts = Number.isFinite(row?.ts) ? row.ts : parseMarketTimestamp(row?.time, market);
+    const close = num(row?.close);
+    if (!Number.isFinite(ts) || !Number.isFinite(close) || ts < cutoff) continue;
+    byTs.set(ts, {
+      time: row.time || formatMarketTimestamp(ts, market),
+      ts,
+      open: num(row.open) ?? close,
+      high: num(row.high) ?? close,
+      low: num(row.low) ?? close,
+      close,
+      volume: num(row.volume)
+    });
+  }
+  return [...byTs.values()].sort((a, b) => a.ts - b.ts);
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function loadAllTimeMetaCache() {
   if (allTimeCacheLoaded) return;
@@ -4919,17 +5659,22 @@ async function getCanonicalMultiDayPayload(indexKey, period) {
   }
   if (canonicalMultiDayInFlight.has(key)) return canonicalMultiDayInFlight.get(key);
   const task = (async () => {
-    const payload =
-      indexKey === 'ai'
-        ? await buildAiMultiDayPayload(period, 10)
-        : await buildMultiDayIndexPayload(indexKey, period, 10, {
-            limit: 6,
-            timeoutMs: 20000,
-            compositeOnly: true
-          });
+    let payload = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      payload =
+        indexKey === 'ai'
+          ? await buildAiMultiDayPayload(period, 10)
+          : await buildMultiDayIndexPayload(indexKey, period, 10, {
+              limit: 6,
+              timeoutMs: 20000,
+              compositeOnly: true
+            });
+      if (payload?.rows?.length) break;
+      if (attempt < 3) await delay(400 * (attempt + 1));
+    }
     if (!payload?.rows?.length) return null;
     const ready = { ...payload, partial: false, days: 10 };
-    multiDayPayloadCache.set(key, { timestamp: Date.now(), payload: ready });
+    rememberBoundedCache(multiDayPayloadCache, key, { timestamp: Date.now(), payload: ready }, 24);
     return ready;
   })().finally(() => {
     if (canonicalMultiDayInFlight.get(key) === task) canonicalMultiDayInFlight.delete(key);
@@ -4994,12 +5739,17 @@ function scheduleMultiDayUpgrade(indexKey, period, days, cacheKey) {
           partial: false,
           stale: false
         };
-        multiDayPayloadCache.set(cacheKey, { timestamp: Date.now(), payload });
+        rememberBoundedCache(multiDayPayloadCache, cacheKey, { timestamp: Date.now(), payload }, 24);
       } else if (current?.rows?.length) {
-        multiDayPayloadCache.set(cacheKey, {
-          timestamp: Date.now(),
-          payload: { ...current, partial: false }
-        });
+        rememberBoundedCache(
+          multiDayPayloadCache,
+          cacheKey,
+          {
+            timestamp: Date.now(),
+            payload: { ...current, partial: false }
+          },
+          24
+        );
       }
     } catch (err) {
       console.error(
@@ -5009,10 +5759,15 @@ function scheduleMultiDayUpgrade(indexKey, period, days, cacheKey) {
       if ((indexCacheGeneration.get(indexKey) || 0) !== generation) return;
       const current = multiDayPayloadCache.get(cacheKey);
       if (current?.payload?.rows?.length) {
-        multiDayPayloadCache.set(cacheKey, {
-          timestamp: Date.now(),
-          payload: { ...current.payload, partial: false }
-        });
+        rememberBoundedCache(
+          multiDayPayloadCache,
+          cacheKey,
+          {
+            timestamp: Date.now(),
+            payload: { ...current.payload, partial: false }
+          },
+          24
+        );
       }
     } finally {
       multiDayUpgradeInFlight.delete(cacheKey);
@@ -5029,7 +5784,9 @@ async function getHistoricalIndexFallbackPayload(indexKey, period, days = 1) {
     return cached.payload;
   }
   const payload = await buildMultiDayIndexPayload(indexKey, period, days);
-  multiDayPayloadCache.set(cacheKey, { timestamp: Date.now(), payload });
+  if (payload?.rows?.length) {
+    rememberBoundedCache(multiDayPayloadCache, cacheKey, { timestamp: Date.now(), payload }, 24);
+  }
   return payload;
 }
 
@@ -5055,13 +5812,18 @@ async function getAiHistoryMap(days) {
   if (aiHistoryInFlight.has(key)) return aiHistoryInFlight.get(key);
   const task = Promise.all(
     getAiMultiDayMembers().map(async (item) => {
-      const rows = await fetchFutuHistory(item.symbol, lookback).catch(() => []);
+      const rows = compactHistoryRows(
+        await fetchFutuHistory(item.symbol, lookback).catch(() => []),
+        marketForSymbol(item.symbol)
+      );
       return [item.symbol, rows];
     })
   )
     .then((entries) => {
       const rows = Object.fromEntries(entries);
-      aiHistoryCache.set(key, { timestamp: Date.now(), rows });
+      if (historyMapHasRows(rows)) {
+        rememberBoundedCache(aiHistoryCache, key, { timestamp: Date.now(), rows }, 4);
+      }
       return rows;
     })
     .finally(() => {
@@ -5090,13 +5852,23 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
     .slice(0, limit);
   const task = Promise.all(
     members.map(async (item) => {
-      const rows = await fetchFutuHistory(item.symbol, lookback, timeoutMs).catch(() => []);
+      const rows = compactHistoryRows(
+        await fetchFutuHistory(item.symbol, lookback, timeoutMs).catch(() => []),
+        marketForSymbol(item.symbol)
+      );
       return [item.symbol, rows];
     })
   )
     .then((entries) => {
       const rows = Object.fromEntries(entries);
-      indexHistoryCache.set(key, { timestamp: Date.now(), rows, members });
+      if (historyMapHasRows(rows)) {
+        rememberBoundedCache(
+          indexHistoryCache,
+          key,
+          { timestamp: Date.now(), rows, members },
+          8
+        );
+      }
       return { rows, members };
     })
     .finally(() => {
@@ -5195,17 +5967,18 @@ function buildLegacyMultiDayComposite(
       (a, b) => a - b
     );
     const points = [];
+    const cursors = active.map(() => 0);
     for (const timestamp of times) {
       let weighted = 0;
       let totalWeight = 0;
-      for (const member of active) {
-        let point = null;
-        for (const row of member.rows) {
-          if (row.ts > timestamp) break;
-          point = row;
+      for (let memberIndex = 0; memberIndex < active.length; memberIndex += 1) {
+        const member = active[memberIndex];
+        const rows = member.rows;
+        while (cursors[memberIndex] + 1 < rows.length && rows[cursors[memberIndex] + 1].ts <= timestamp) {
+          cursors[memberIndex] += 1;
         }
-        if (!point) point = member.rows[0];
-        const change = pct(member.rows[0].close, point.close);
+        const point = rows[cursors[memberIndex]]?.ts <= timestamp ? rows[cursors[memberIndex]] : rows[0];
+        const change = pct(rows[0].close, point.close);
         if (!Number.isFinite(change) || !member.weight) continue;
         weighted += change * member.weight;
         totalWeight += member.weight;
@@ -5395,14 +6168,15 @@ function buildAiHistoryComposite(
         )
       )
     ].sort((a, b) => a - b);
+    const cursors = new Map();
     for (const timestamp of times) {
       const prices = {};
       for (const [symbol, rows] of bySymbol) {
-        let price = null;
-        for (const row of rows) {
-          if (row.ts > timestamp) break;
-          if (row.ts < cutoff) price = row.close;
-        }
+        let cursor = cursors.get(symbol) || 0;
+        while (cursor + 1 < rows.length && rows[cursor + 1].ts <= timestamp) cursor += 1;
+        cursors.set(symbol, cursor);
+        const row = rows[cursor];
+        const price = row && row.ts <= timestamp && row.ts < cutoff ? row.close : null;
         if (Number.isFinite(price)) prices[symbol] = price;
       }
       const change = weightedPriceReturn(regPrices, prices, weights);
@@ -5891,9 +6665,9 @@ const server = http.createServer(async (req, res) => {
         period === 'full'
           ? minutePeriods.flatMap(
               (sessionPeriod) =>
-                sourceContext.store[symbol]?.minutes?.[sessionPeriod] || []
+                unpackMinuteSeries(sourceContext.store[symbol]?.minutes?.[sessionPeriod])
             )
-          : sourceContext.store[symbol]?.minutes?.[period] || [];
+          : unpackMinuteSeries(sourceContext.store[symbol]?.minutes?.[period]);
       let rows = [];
       // 盘中分时优先走新浪接口（约 0.5s），富途 Python 进程每次要 2s 以上启动时间。
       if (period === 'regular' && sourceMarket === 'US') {
@@ -5920,7 +6694,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (!rows.length) {
         rows = series.map((point) => ({
-          time: point.time,
+          time: point.time || formatMarketTimestamp(point.timestamp, sourceMarket),
           ts: point.timestamp,
           open: point.price,
           high: point.price,
@@ -5961,7 +6735,7 @@ const server = http.createServer(async (req, res) => {
         (row) => row.ts >= bounds.start && row.ts <= bounds.end
       );
       if (normalized.length) {
-        klineCache.set(cacheKey, { timestamp: Date.now(), rows: normalized, bounds });
+        rememberBoundedCache(klineCache, cacheKey, { timestamp: Date.now(), rows: normalized, bounds }, 240);
         const stock = sourceContext.store[symbol];
         if (stock && period !== 'full') {
           const basePrice = num(stock.prevClose);
@@ -5971,12 +6745,14 @@ const server = http.createServer(async (req, res) => {
             post: [],
             overnight: []
           };
-          stock.minutes[period] = normalized.map((row) => ({
-            timestamp: row.ts,
-            time: formatMarketTimestamp(row.ts, sourceMarket),
-            price: row.close,
-            changePct: pct(basePrice, row.close)
-          }));
+          stock.minutes[period] = compactMinuteSeries(
+            normalized.map((row) => ({
+              timestamp: row.ts,
+              price: row.close,
+              changePct: pct(basePrice, row.close)
+            })),
+            period
+          );
           persistMinuteSnapshots();
         }
       }
@@ -6135,6 +6911,7 @@ const server = http.createServer(async (req, res) => {
           sendJson(res, projectMultiDayPayload(canonical, days));
           return;
         }
+        // 冷启动时空结果不落缓存，避免第一次空响应把后续重试也钉死。
         sendJson(res, emptyPayload);
       } catch (err) {
         console.error(`${indexKey.toUpperCase()} ${days}日曲线读取失败。`, err.message);
@@ -6638,7 +7415,10 @@ async function start() {
   ensureDirs();
   loadIndexTrendSnapshots();
   for (const key of ['sox', 'ndx']) calibratePreviousCloseFromTrend(key);
+  await loadMinuteSnapshots();
   initContexts();
+  minutePersistTimestamp = 0;
+  persistMinuteSnapshots();
   await Promise.all(INDEX_KEYS.map((key) => refreshData(key)));
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`SOX / NDX 看板已启动：http://0.0.0.0:${PORT}`);
@@ -6701,10 +7481,31 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     multiDayHistoryCutoff,
     sliceMultiDayRows,
     projectMultiDayPayload,
+    compactMinuteSeries,
+    compactMinuteSnapshotEntry,
+    pruneMinuteHistory,
+    pruneStockMinuteSeries,
+    unpackMinuteSeries,
+    packMinuteSeries,
+    historyMapHasRows,
+    compactHistoryRows,
+    loadMinuteSnapshots,
+    readMinuteSnapshotStreaming,
+    getCanonicalMultiDayPayload,
+    getIndexHistoryMap,
+    getAiHistoryMap,
+    initContexts,
     __previousCloseCache: indexPreviousCloseCache,
     __multiDayCache: multiDayPayloadCache,
+    __historyCache: indexHistoryCache,
+    __aiHistoryCache: aiHistoryCache,
+    __klineCache: klineCache,
     __setContexts(value) {
       contexts = value;
+    },
+    __resetMinuteSnapshotState() {
+      minuteSnapshotLoaded = false;
+      minuteSnapshot = { indexes: {} };
     },
     __sessionCache: indexSessionSeriesCache
   };
