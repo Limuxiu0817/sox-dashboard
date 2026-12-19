@@ -2047,17 +2047,11 @@ function sessionBounds(period, referenceTimestamp) {
   if (period === 'full') {
     // 盘后结束后只有次日仍是交易日才切到“当晚夜盘”窗口；周五、节前或周末晚上没有夜盘，
     // 继续展示刚收盘的完整交易日，否则窗口落在周末空档，只剩一个 20:00 起点。
-    const tomorrow = shiftDay(1);
-    const tomorrowTrades = isUsMarketTradingDay({
-      ...tomorrow,
-      weekday: new Date(Date.UTC(tomorrow.year, tomorrow.month - 1, tomorrow.day)).getUTCDay()
-    });
-    const startsTonight = parts.minutes >= clock.postEnd && tomorrowTrades;
-    const fullStart = startsTonight ? today : shiftDay(-1);
-    const fullEnd = startsTonight ? shiftDay(1) : today;
+    let fullEnd = parts.minutes >= 1200 ? shiftEtCalendarDay(parts, 1) : parts;
+    while (!isUsMarketTradingDay(fullEnd)) fullEnd = shiftEtCalendarDay(fullEnd, -1);
     return {
-      start: at(fullStart, Math.floor(clock.postEnd / 60), clock.postEnd % 60),
-      end: at(fullEnd, Math.floor(clock.postEnd / 60), clock.postEnd % 60)
+      start: at(shiftEtCalendarDay(fullEnd, -1), 20, 0),
+      end: at(fullEnd, 20, 0)
     };
   }
   if (period === 'pre') return { start: at(today, 4, 0), end: at(today, 9, 30) };
@@ -2148,6 +2142,11 @@ function mostRecentCompletedIndexPeriodReference(period, timestamp) {
     isUsMarketTradingDay(getEtParts(new Date(bounds.end - 60000)))
   ) {
     return timestamp;
+  }
+  if (period === 'overnight') {
+    // On a closed weekend evening, Friday at the same hour points into Saturday.
+    const date = mostRecentCompletedTradingDate(timestamp);
+    return parseEtTimestamp(date + ' 12:00:00');
   }
   return previousTradingDayReference(timestamp);
 }
@@ -3524,6 +3523,21 @@ function buildSyntheticIndexSeries(
     bounds.end > bounds.start
       ? bounds
       : null;
+  if (preserveMinutePath && INDEX_MARKET_SECIDS[indexKey] && period !== 'regular' &&
+      !relativeToFirst && !sectorKey) {
+    const reference = indexSessionIsLive(period, nowTs)
+      ? nowTs : mostRecentCompletedIndexPeriodReference(period, nowTs);
+    const window = explicitBounds || sessionBounds(period, reference);
+    const date = etDateString(window.end - 60000);
+    const closes = {
+      ...trendCloses(indexKey, options?.trend),
+      ...dailyIndexCache.get(indexKey)?.closes
+    };
+    const previous = previousIndexDate(date);
+    if (!closes[previous] && preClose > 0) closes[previous] = preClose;
+    return calibratedIndexRows(indexKey, snapshotIndexHistory(indexKey, date),
+      period, 1, closes, date).filter(row => row.ts >= window.start && row.ts <= window.end);
+  }
   const boundsCoverNow = Boolean(
     explicitBounds && nowTs >= explicitBounds.start && nowTs <= explicitBounds.end
   );
@@ -5078,6 +5092,12 @@ function downsampleChartRows(rows, maxPoints = 360) {
   for (let index = 0; index < maxPoints; index += 1) {
     sampled.push(rows[Math.round(index * step)]);
   }
+  // Keep every trading day's endpoints and calibrated close through both sampling passes.
+  if (rows[0]?.dayKey) {
+    const keep = new Set(sampled);
+    return rows.filter((row, i) => keep.has(row) || row.regularClosePoint ||
+      row.dayKey !== rows[i-1]?.dayKey || row.dayKey !== rows[i+1]?.dayKey);
+  }
   return sampled;
 }
 
@@ -5117,8 +5137,7 @@ function multiDaySessionDateKey(timestamp, market) {
     if (parts.weekday === 0 || parts.weekday === 6) return null;
     return formatDateParts(parts);
   }
-  const clock = usSessionClock(parts);
-  if (parts.minutes >= clock.postEnd) {
+  if (parts.minutes >= 1200) {
     const next = shiftEtCalendarDay(parts, 1);
     if (!isUsMarketTradingDay(next)) return null;
     return formatDateParts(next);
@@ -5381,6 +5400,182 @@ function buildAiIndexPayload(period) {
   };
 }
 
+const dailyIndexCache = new Map();
+
+async function officialIndexCloses(indexKey) {
+  const today = mostRecentCompletedTradingDate();
+  const cached = dailyIndexCache.get(indexKey);
+  if (cached?.day === today && Date.now() < cached.expires) return cached.task;
+  const entry = { day: today, expires: Infinity, closes: cached?.closes };
+  dailyIndexCache.set(indexKey, entry);
+  entry.task = (async () => {
+    const closes = { ...cached?.closes };
+    const symbol = indexKey.toUpperCase();
+    try {
+      const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5E' + symbol +
+        '?range=3mo&interval=1d';
+      const response = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(5000)
+      });
+      const chart = (await response.json()).chart.result[0];
+      const prices = chart.indicators.quote[0].close;
+      chart.timestamp.forEach((seconds, i) => {
+        const date = etDateString(seconds * 1000);
+        if (date <= today && prices[i] > 0) closes[date] = prices[i];
+      });
+    } catch {
+      // Nasdaq and the local regular-session trend can also supply closes.
+    }
+    if (!closes[today]) {
+      try {
+        const url = 'https://api.nasdaq.com/api/quote/' + symbol +
+          '/historical?assetclass=index&limit=40';
+        const response = await fetch(url, {
+          headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+          signal: AbortSignal.timeout(5000)
+        });
+        for (const row of (await response.json()).data.tradesTable.rows) {
+          const [month, day, year] = row.date.split('/');
+          const date = [year, month, day].join('-');
+          const price = marketNumber(row.close ?? row.closeLast);
+          if (date <= today && price > 0) closes[date] = price;
+        }
+      } catch {
+        // Missing dates use the basket return, never a fabricated official close.
+      }
+    }
+    entry.closes = closes;
+    entry.expires = Date.now() + (closes[today] ? 1800000 : 60000);
+    return closes;
+  })();
+  return entry.task;
+}
+
+function previousIndexDate(date) {
+  return etDateString(previousTradingDayReference(parseEtTimestamp(date + ' 12:00:00')));
+}
+
+// Use one basket throughout each trading day. A missing quote carries its last
+// price (initially yesterday's close), so a late starter cannot reweight the path.
+function calibratedIndexRows(indexKey, history, period, days, closes, targetDate = null) {
+  const now = Date.now();
+  const dates = new Map();
+  const keys = new Map();
+  for (const { symbol } of history.members) {
+    const weight = indexCandidateWeight(indexKey, { symbol }, contexts[indexKey].store[symbol]);
+    for (const row of history.rows[symbol] || []) {
+      if (!(row.close > 0) || row.ts > now) continue;
+      if (!keys.has(row.ts)) keys.set(row.ts, multiDaySessionDateKey(row.ts, 'US'));
+      const date = keys.get(row.ts);
+      if (!date) continue;
+      if (!dates.has(date)) {
+        const open = periodSessionEndTs(date, 'pre', 'US');
+        dates.set(date, {
+          open, regularEnd: periodSessionEndTs(date, 'regular', 'US'),
+          end: parseEtTimestamp(date + ' 20:00:00'),
+          pre: parseEtTimestamp(date + ' 04:00:00'), basket: new Map()
+        });
+      }
+      const day = dates.get(date);
+      if (!day.basket.has(symbol)) day.basket.set(symbol, { symbol, weight, rows: [] });
+      const member = day.basket.get(symbol);
+      member.rows.push(row);
+      if (row.ts < day.regularEnd) member.beforePost = row.close;
+      if (row.ts >= day.open && row.ts < day.regularEnd) member.regular = row.close;
+    }
+  }
+  const levels = { ...closes };
+  const ordered = [...dates.keys()].sort();
+  // Work backwards from known closes only for gaps in the daily feed.
+  for (const date of [...ordered].reverse()) {
+    const day = dates.get(date);
+    day.previous = previousIndexDate(date);
+    const prior = dates.get(day.previous);
+    day.members = [...day.basket.values()];
+    let factor = 0;
+    day.weight = 0;
+    for (const member of day.members) {
+      member.base = prior?.basket.get(member.symbol)?.regular ||
+        history.bases?.[member.symbol] || member.rows[0].close;
+      day.weight += member.weight;
+      factor += member.weight * (member.beforePost || member.base) / member.base;
+    }
+    day.factor = factor / day.weight;
+    if (!levels[day.previous] && levels[date]) levels[day.previous] = levels[date] / day.factor;
+  }
+  const result = [];
+  for (const date of ordered) {
+    const day = dates.get(date);
+    const base = levels[day.previous];
+    if (!base) continue;
+    if (!levels[date]) levels[date] = base * day.factor;
+    const end = { overnight: day.pre, pre: day.open, regular: day.regularEnd,
+      post: day.end, full: day.end }[period];
+    if (targetDate ? date !== targetDate : period !== 'overnight' && end > now) continue;
+    const times = [...new Set(day.members.flatMap(m => m.rows.map(r => r.ts)))].sort((a, b) => a - b);
+    const lastRegular = times.findLast(ts => ts >= day.open && ts < day.regularEnd);
+    for (const member of day.members) member.cursor = -1;
+    for (const ts of times) {
+      const session = ts < day.pre ? 'overnight' : ts < day.open ? 'pre' :
+        ts < day.regularEnd ? 'regular' : 'post';
+      if (period !== 'full' && period !== session) continue;
+      let factor = 0;
+      for (const m of day.members) {
+        while (m.rows[m.cursor + 1]?.ts <= ts) m.cursor++;
+        const price = m.rows[m.cursor]?.close || m.base;
+        factor += m.weight * price / (session === 'post' ? m.beforePost || m.base : m.base);
+      }
+      let close = (session === 'post' ? levels[date] : base) * factor / day.weight;
+      // Spread the tracking error over regular hours, leaving extended returns intact.
+      if (session === 'regular') {
+        const progress = ts === lastRegular ? 1 : (ts - day.open) / (lastRegular - day.open);
+        close = ts === lastRegular ? levels[date] : close + progress * (levels[date] - base * day.factor);
+      }
+      result.push({ dayKey: date, time: formatEtTimestamp(ts), ts, close,
+        open: close, high: close, low: close, volume: null,
+        regularClosePoint: ts === lastRegular, sessionBase: base });
+    }
+  }
+  return sliceMultiDayRows(result, days);
+}
+
+function snapshotIndexHistory(indexKey, date) {
+  const ctx = contexts[indexKey];
+  const members = ctx.constituents.filter(item => item.public !== false);
+  const rows = {};
+  const bases = {};
+  const start = periodSessionEndTs(previousIndexDate(date), 'pre', 'US');
+  const end = parseEtTimestamp(date + ' 20:00:00');
+  for (const { symbol } of members) {
+    const stock = ctx.store[symbol];
+    const prices = new Map();
+    for (const period of ['overnight', 'pre', 'regular', 'post']) {
+      for (const point of collectStockMinutePoints(stock, period)) {
+        if (point.timestamp >= start && point.timestamp < end && point.price > 0) {
+          prices.set(Math.floor(point.timestamp / 60000) * 60000, point.price);
+        }
+      }
+    }
+    rows[symbol] = [...prices].map(([ts, close]) => ({ ts, close })).sort((a, b) => a.ts - b.ts);
+    bases[symbol] = stock?.tradeDate && stock.tradeDate !== date ? null : num(stock?.prevClose);
+  }
+  return { members, rows, bases };
+}
+
+function trendCloses(indexKey, trend = indexTrendCache.get(indexKey)) {
+  const closes = {};
+  const last = trend?.rows?.at(-1);
+  if (last?.ts && last.close > 0) {
+    const date = etDateString(last.ts);
+    const end = periodSessionEndTs(date, 'regular', 'US');
+    if (last.ts >= end - 60000 && last.ts <= end && Date.now() >= end) closes[date] = last.close;
+    const previous = trend.previousRegularClose || trend.preClose;
+    if (previous > 0) closes[previousIndexDate(date)] = previous;
+  }
+  return closes;
+}
+
 async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
   if (!INDEX_MARKET_SECIDS[indexKey]) throw new Error('不支持的指数');
   if (
@@ -5393,32 +5588,23 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
       days > 5)
   ) {
     loadIndexPreviousCloseCache();
-    let base = num(indexPreviousCloseCache.get(indexKey)?.price);
-    if (!Number.isFinite(base) || base <= 0) {
-      const quote = await fetchIndexQuoteFallback(indexKey).catch(() => null);
-      base = num(quote?.prevClose) || num(quote?.price);
-    }
-    if (!Number.isFinite(base) || base <= 0) {
-      if (options.compositeOnly) return null;
-    } else {
     const history = await getIndexHistoryMap(indexKey, days, options);
-    const historyRows = buildAiHistoryComposite(
-      history.members,
-      history.rows,
-      period,
-      days,
-      true,
-      indexKey,
-      null,
-      base
-    );
+    if (options.compositeOnly && !historyMapHasRows(history.rows)) return null;
+    const daily = await officialIndexCloses(indexKey);
+    const closes = { ...trendCloses(indexKey), ...daily };
+    const latest = mostRecentCompletedTradingDate();
+    const cachedBase = num(indexPreviousCloseCache.get(indexKey)?.price);
+    if (!closes[latest] && cachedBase > 0) {
+      const date = previousIndexDate(latest);
+      if (!closes[date]) closes[date] = cachedBase;
+    }
+    const historyRows = calibratedIndexRows(indexKey, history, period, days, closes);
     if (historyRows.length) {
       const values = historyRows.map((row) => row.close);
       const first = historyRows[0];
       const last = historyRows[historyRows.length - 1];
       const price = last.close;
-      const regularLevel = lastSessionRegularLevel(historyRows);
-      const quoteBase = Number.isFinite(regularLevel) ? regularLevel : base;
+      const quoteBase = last.sessionBase;
       const rangeHigh = Math.max(...values);
       const rangeLow = Math.min(...values);
       const yearRange = getCachedIndexYearRange(indexKey);
@@ -5428,7 +5614,7 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
         period,
         days,
         multiDay: true,
-        rows: downsampleChartRows(historyRows, days >= 10 ? 1800 : 900),
+        rows: historyRows,
         bounds: { start: first.ts, end: last.ts },
         preClose: quoteBase,
         previousRegularClose: quoteBase,
@@ -5459,7 +5645,6 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
       };
     }
     if (options.compositeOnly) return null;
-    }
   }
   const windowData = await fetchIndexTrendWindow(indexKey, days);
   const selected = selectMultiDayRows(windowData.rows, period, days, 'US');
@@ -5650,10 +5835,14 @@ async function getCanonicalMultiDayPayload(indexKey, period) {
   if (indexKey !== 'ai' && !INDEX_MARKET_SECIDS[indexKey]) return null;
   const key = canonicalMultiDayKey(indexKey, period);
   const cached = multiDayPayloadCache.get(key);
+  const bounds = sessionBounds(period, Date.now());
   if (
     cached?.payload?.rows?.length &&
+    !(cached.timestamp < bounds.end && bounds.end <= Date.now()) &&
     !cached.payload.partial &&
-    Date.now() - cached.timestamp < 30 * 60 * 1000
+    Date.now() - cached.timestamp < (period === 'overnight' ? 60000 : 30 * 60 * 1000) &&
+    (period !== 'overnight' || !overnightWindowOpen(Date.now()) ||
+      cached.payload.rows.at(-1).ts >= sessionBounds('overnight', Date.now()).start)
   ) {
     return cached.payload;
   }
@@ -5665,7 +5854,7 @@ async function getCanonicalMultiDayPayload(indexKey, period) {
         indexKey === 'ai'
           ? await buildAiMultiDayPayload(period, 10)
           : await buildMultiDayIndexPayload(indexKey, period, 10, {
-              limit: 6,
+              limit: 12,
               timeoutMs: 20000,
               compositeOnly: true
             });
@@ -5706,7 +5895,7 @@ function scheduleMultiDayUpgrade(indexKey, period, days, cacheKey) {
         indexKey === 'ai'
           ? await buildAiMultiDayPayload(period, days)
           : await buildMultiDayIndexPayload(indexKey, period, days, {
-              limit: 6,
+              limit: 12,
               timeoutMs: 8000
             });
       if ((indexCacheGeneration.get(indexKey) || 0) !== generation) return;
@@ -5834,12 +6023,17 @@ async function getAiHistoryMap(days) {
 }
 
 async function getIndexHistoryMap(indexKey, days, options = {}) {
-  const limit = Math.max(1, Math.min(16, Number(options.limit) || 16));
+  const limit = Math.max(1, Math.min(16, Number(options.limit) || 12));
   const timeoutMs = Math.max(1000, Number(options.timeoutMs) || 45000);
-  const lookback = Math.max(13, Math.floor(Number(days) || 0));
+  const lookback = Math.max(17, Math.floor(Number(days) || 0));
   const key = `${indexKey}:lb${lookback}:lim${limit}:${etDateString(Date.now())}`;
   const cached = indexHistoryCache.get(key);
-  if (cached && Date.now() - cached.timestamp < 5 * 60 * 1000) {
+  const now = Date.now();
+  const crossedBoundary = cached && ['overnight', 'pre', 'regular', 'post'].some(period => {
+    const { start, end } = sessionBounds(period, now);
+    return (cached.timestamp < start && start <= now) || (cached.timestamp < end && end <= now);
+  });
+  if (cached && !crossedBoundary && now - cached.timestamp < (overnightWindowOpen(now) ? 60000 : 300000)) {
     return { rows: cached.rows, members: cached.members };
   }
   if (indexHistoryInFlight.has(key)) return indexHistoryInFlight.get(key);
@@ -5850,13 +6044,20 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
         (num(contexts[indexKey].store[a.symbol]?.marketCap) || 0)
     )
     .slice(0, limit);
+  if (!(await isOpenDListening())) return { members, rows: {} };
+  if (indexHistoryInFlight.has(key)) return indexHistoryInFlight.get(key);
+  // Share timestamp parsing across symbols and retain only the two fields used.
+  const timestamps = new Map();
   const task = Promise.all(
-    members.map(async (item) => {
-      const rows = compactHistoryRows(
-        await fetchFutuHistory(item.symbol, lookback, timeoutMs).catch(() => []),
-        marketForSymbol(item.symbol)
-      );
-      return [item.symbol, rows];
+    members.map(async ({ symbol }) => {
+      const raw = await fetchFutuHistory(symbol, lookback, timeoutMs).catch(() => []);
+      const prices = new Map();
+      for (const row of raw) {
+        if (!timestamps.has(row.time)) timestamps.set(row.time, parseEtTimestamp(row.time));
+        const ts = row.ts ?? timestamps.get(row.time);
+        if (Number.isFinite(ts) && row.close > 0) prices.set(ts, Number(row.close));
+      }
+      return [symbol, [...prices].map(([ts, close]) => ({ ts, close })).sort((a, b) => a.ts - b.ts)];
     })
   )
     .then((entries) => {
@@ -5866,7 +6067,7 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
           indexHistoryCache,
           key,
           { timestamp: Date.now(), rows, members },
-          8
+          2
         );
       }
       return { rows, members };
@@ -5876,18 +6077,6 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
     });
   indexHistoryInFlight.set(key, task);
   return task;
-}
-
-function lastSessionRegularLevel(rows) {
-  const day = rows[rows.length - 1]?.dayKey;
-  let level = null;
-  for (const row of rows || []) {
-    if (row.dayKey !== day || !Number.isFinite(row.ts)) continue;
-    const parts = getEtParts(new Date(row.ts));
-    const clock = usSessionClock(parts);
-    if (parts.minutes >= 570 && parts.minutes <= clock.regularEnd) level = row.close;
-  }
-  return Number.isFinite(level) ? level : null;
 }
 
 function regularSessionClosePrice(rows) {
@@ -6368,7 +6557,7 @@ async function repairIndexSeries(indexKey, period) {
       ? beforeTrend.rows
       : buildSyntheticIndexSeries(
           indexKey,
-          period === 'full' ? currentSession : period,
+          period,
           beforePreClose,
           false,
           null,
@@ -6409,26 +6598,6 @@ async function repairIndexSeries(indexKey, period) {
   let rows = [];
   if (period === 'regular' && trend?.rows?.length) {
     rows = mergeIndexSeries([trend.rows], bounds);
-  } else if (period === 'full') {
-    rows = mergeIndexSeries(
-      [
-        buildSyntheticIndexSeries(indexKey, 'overnight', preClose, false, null, null, {
-          preserveMinutePath: true
-        }),
-        buildSyntheticIndexSeries(indexKey, 'pre', preClose, false, null, null, {
-          preserveMinutePath: true
-        }),
-        trend?.rows?.length
-          ? trend.rows
-          : buildSyntheticIndexSeries(indexKey, 'regular', preClose, false, null, null, {
-              preserveMinutePath: true
-            }),
-        buildSyntheticIndexSeries(indexKey, 'post', preClose, false, null, null, {
-          preserveMinutePath: true
-        })
-      ],
-      bounds
-    );
   } else {
     rows = mergeIndexSeries(
       [
@@ -6452,6 +6621,7 @@ async function repairIndexSeries(indexKey, period) {
 }
 
 function clearIndexCaches(indexKey) {
+  dailyIndexCache.delete(indexKey);
   indexTrendCache.delete(indexKey);
   indexTrendFailureUntil.delete(indexKey);
   indexGiwFailureUntil.delete(indexKey);
@@ -6944,6 +7114,16 @@ const server = http.createServer(async (req, res) => {
       ? mostRecentCompletedIndexPeriodReference(period, requestNow)
       : requestNow;
     const cachedYearRange = getCachedIndexYearRange(indexKey);
+    const replayBounds = sessionBounds(period, effectiveReferenceTs);
+    const replayDate = etDateString(replayBounds.end - 60000);
+    const canonical = INDEX_MARKET_SECIDS[indexKey] && period !== 'regular' &&
+      replayBounds.end <= requestNow
+      ? await getCanonicalMultiDayPayload(indexKey, period).catch(() => null)
+      : null;
+    const replayRows = canonical?.rows?.filter(row => row.dayKey === replayDate) || [];
+    if (INDEX_MARKET_SECIDS[indexKey] && period !== 'regular' && !canonical) {
+      officialIndexCloses(indexKey).catch(() => {});
+    }
     const yearRangePromise = fastMode
       ? Promise.resolve(cachedYearRange)
       : fetchIndexYearRange(indexKey).catch(() => null);
@@ -6960,7 +7140,7 @@ const server = http.createServer(async (req, res) => {
       let overviewQuote = null;
       let trendError = null;
       try {
-        trend = fastMode
+        trend = (fastMode || replayRows.length)
           ? indexTrendCache.get(indexKey) || null
           : await fetchIndexTrend(indexKey);
         trendMeta = trend;
@@ -7010,7 +7190,7 @@ const server = http.createServer(async (req, res) => {
       }
       overviewQuote = await quotePromise;
       baseline = overviewQuote;
-      if (!fastMode && !trend && !baseline) {
+      if (!fastMode && !trend && !baseline && !replayRows.length) {
         try {
           baseline = await fetchIndexQuoteFallback(indexKey);
         } catch (err) {
@@ -7036,7 +7216,7 @@ const server = http.createServer(async (req, res) => {
           trendMeta?.preClose ??
           trend?.preClose
         : null;
-      const preClose =
+      let preClose =
         historicalPreviousClose ??
         (trendIsOfficial
           ? trendMeta?.previousRegularClose ??
@@ -7057,12 +7237,12 @@ const server = http.createServer(async (req, res) => {
           new Promise((resolve) => setTimeout(() => resolve(null), 1500))
         ]));
       const shouldHydrateHistorical =
-        viewingHistorical &&
+        !replayRows.length && viewingHistorical &&
         (period === 'pre' || period === 'post' || period === 'overnight');
       const needsHistoricalHydration =
         shouldHydrateHistorical && !fastMode;
       const needsLiveHydration =
-        !viewingHistorical &&
+        !replayRows.length && !viewingHistorical &&
         !fastMode &&
         (!trend || period !== 'regular');
       if (needsHistoricalHydration || needsLiveHydration) {
@@ -7143,7 +7323,7 @@ const server = http.createServer(async (req, res) => {
             period === 'full' ? sessionBounds(sessionPeriod, sessionRef) : bounds
           )
       );
-      if (missingSessions.length && (await isOpenDListening())) {
+      if (!replayRows.length && missingSessions.length && (await isOpenDListening())) {
         await Promise.race([
           Promise.all(
             missingSessions.map((sessionPeriod) =>
@@ -7158,30 +7338,16 @@ const server = http.createServer(async (req, res) => {
           new Promise((resolve) => setTimeout(resolve, fastMode ? 4000 : 9000))
         ]);
       }
-      if (!regularSourceRows.length && (period === 'regular' || period === 'full')) {
+      if (!regularSourceRows.length && period === 'regular') {
         regularSourceRows = buildSyntheticIndexSeries(
           indexKey,
           'regular',
           preClose,
           false,
           null,
-          period === 'full' ? sessionBounds('regular', sessionRef) : bounds
+          bounds
         );
       }
-      const historicalRegularClose =
-        viewingHistorical && regularSourceRows.length
-          ? regularSourceRows[regularSourceRows.length - 1].close
-          : null;
-      const currentRegularClose = regularSourceRows.length
-        ? regularSourceRows[regularSourceRows.length - 1].close
-        : null;
-      const regularBaseline = Number.isFinite(historicalRegularClose)
-        ? historicalRegularClose
-        : currentRegularClose;
-      const periodBaseline =
-        period === 'post' && Number.isFinite(regularBaseline)
-          ? regularBaseline
-          : preClose;
       let rows = [];
       let source = '成分股真实分钟走势加权合成';
       let estimatedMode = false;
@@ -7213,38 +7379,19 @@ const server = http.createServer(async (req, res) => {
             bounds
           );
         }
-      } else if (period === 'full') {
-        rows = mergeIndexSeries(
-          ['overnight', 'pre', 'regular', 'post'].map((sessionPeriod) =>
-            buildSyntheticIndexSeries(
-              indexKey,
-              sessionPeriod,
-              preClose,
-              false,
-              null,
-              sessionBounds(sessionPeriod, sessionRef),
-              minutePath
-            )
-          ),
-          bounds
-        );
       } else {
-        rows = mergeIndexSeries(
-          [
-            buildSyntheticIndexSeries(
-              indexKey,
-              period,
-              preClose,
-              false,
-              null,
-              bounds,
-              minutePath
-            )
-          ],
-          bounds
-        );
+        if (replayRows.length) {
+          rows = replayRows;
+          source = '富途成分股历史合成';
+          estimatedCoverage = canonical.estimatedCoverage;
+        } else {
+          rows = buildSyntheticIndexSeries(indexKey, period, preClose, false, null, bounds,
+            { ...minutePath, trend: trendMeta });
+        }
+        estimatedMode = true;
+        preClose = rows.at(-1)?.sessionBase ?? preClose;
       }
-      if (!rows.length && viewingHistorical) {
+      if (!rows.length && viewingHistorical && period === 'regular') {
         const fallbackTask = getHistoricalIndexFallbackPayload(indexKey, period, 1);
         if (fastMode) {
           fallbackTask.catch((err) => {
@@ -7470,6 +7617,10 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     readSessionSeries,
     rolloverMinuteSeries,
     collectStockMinutePoints,
+    __server: server,
+    calibratedIndexRows,
+    snapshotIndexHistory,
+    officialIndexCloses,
     buildSyntheticIndexSeries,
     sessionBounds,
     indexSessionIsLive,
