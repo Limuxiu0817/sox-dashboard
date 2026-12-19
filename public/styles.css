@@ -6,8 +6,8 @@
   --text: #17202a;
   --muted: #647282;
   --brand: #b3212e;
-  --up: #07865b;
-  --down: #d0342c;
+  --up: #007a3b;
+  --down: #c4232b;
   --flat: #647282;
   --marker-high: #c88700;
   --marker-low: #c88700;
@@ -1592,8 +1592,8 @@ body.page-top10 .index-tabs {
     --muted: #647282;
     --border: #d6dde4;
     --border-soft: #e2e8ee;
-    --up: #008f45;
-    --down: #d9363e;
+    --up: #007a3b;
+    --down: #c4232b;
     --flat: #647282;
     --marker-high: #c88700;
     --marker-low: #c88700;
@@ -2014,6 +2014,14 @@ body.page-top10 .index-tabs {
   }
 
   .index-overview-title { display: none; }
+
+  body.multi-day #phoneMultiDayTitle {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--phone-title);
+  }
 
   .index-mode-button {
     position: relative;
