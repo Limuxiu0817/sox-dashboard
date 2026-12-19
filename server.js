@@ -15,7 +15,6 @@ const TOP10_SNAPSHOT_FILE = path.join(DATA_DIR, 'top10_snapshots.json');
 const AI_SNAPSHOT_FILE = path.join(DATA_DIR, 'ai_snapshots.json');
 const ALL_TIME_META_FILE = path.join(DATA_DIR, 'all_time_meta.json');
 const MINUTE_SNAPSHOT_FILE = path.join(DATA_DIR, 'minute_snapshots.json.gz');
-const INDEX_ESTIMATE_FILE = path.join(DATA_DIR, 'index_estimate_series.json.gz');
 const INDEX_TREND_SNAPSHOT_FILE = path.join(DATA_DIR, 'index_trend_snapshots.json.gz');
 const INDEX_PRECLOSE_FILE = path.join(DATA_DIR, 'index_previous_close.json');
 const INDEX_YEAR_RANGE_FILE = path.join(DATA_DIR, 'index_year_range.json');
@@ -952,42 +951,6 @@ function persistMinuteSnapshotsSync() {
   }
 }
 
-let indexEstimateLoaded = false;
-let indexEstimateStore = { version: 1, series: {} };
-let indexEstimatePersistTimestamp = 0;
-let indexEstimatePersistInFlight = false;
-let indexEstimatePersistTimer = null;
-
-function loadIndexEstimateSeries() {
-  if (indexEstimateLoaded) return;
-  indexEstimateLoaded = true;
-  try {
-    if (!fs.existsSync(INDEX_ESTIMATE_FILE)) return;
-    const parsed = JSON.parse(
-      zlib.gunzipSync(fs.readFileSync(INDEX_ESTIMATE_FILE)).toString('utf8')
-    );
-    if (parsed?.series && typeof parsed.series === 'object') {
-      indexEstimateStore = { version: 1, series: parsed.series };
-    }
-  } catch (err) {
-    console.error('读取指数撮合序列失败。', err.message);
-  }
-}
-
-function estimateSeriesKey(indexKey, period, tradeDate) {
-  return `${indexKey}:${period}:${tradeDate}`;
-}
-
-function estimateWeight(stock) {
-  const marketCap = num(stock?.marketCap);
-  const regularPrice = num(stock?.regular?.price);
-  const prevClose = num(stock?.prevClose);
-  if (marketCap > 0 && regularPrice > 0 && prevClose > 0) {
-    return (marketCap / regularPrice) * prevClose;
-  }
-  return prevClose > 0 ? prevClose : 1;
-}
-
 function sessionReferenceClose(stock, period) {
   const previousClose = num(stock?.prevClose);
   const regularClose = num(stock?.regular?.price);
@@ -1004,300 +967,6 @@ function indexCandidateWeight(indexKey, item, stock) {
     return 1 / Math.max(1, publicCount);
   }
   return num(stock?.marketCap) || 1;
-}
-
-function estimatedSeriesHasSpikes(points) {
-  if (!Array.isArray(points) || points.length < 3) return false;
-  for (let index = 1; index < points.length; index += 1) {
-    const previous = num(points[index - 1]?.changePct);
-    const current = num(points[index]?.changePct);
-    if (
-      Number.isFinite(previous) &&
-      Number.isFinite(current) &&
-      Math.abs(current - previous) > 6
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function recordEstimatedIndexPoint(indexKey, period, now = new Date()) {
-  if (!INDEX_MARKET_SECIDS[indexKey] || !['pre', 'post', 'overnight'].includes(period)) {
-    return null;
-  }
-  if (!isIndexPeriodTrading(period, now.getTime())) return null;
-  const ctx = contexts[indexKey];
-  if (!ctx) return null;
-  loadIndexPreviousCloseCache();
-  const previous = indexPreviousCloseCache.get(indexKey);
-  const previousClose = num(previous?.price);
-  if (!Number.isFinite(previousClose) || previousClose <= 0) return null;
-  const nowTs = now.getTime();
-  const bounds = sessionBounds(period, nowTs);
-  const nowEt = getEtParts(now);
-  const expectedLabelDate = `${nowEt.month}/${nowEt.day}`;
-  const samples = [];
-  for (const item of ctx.constituents) {
-    const stock = ctx.store[item.symbol];
-    const value = stock?.[period];
-    const price = num(value?.price);
-    const changePct = num(value?.changePct);
-    const label = String(value?.label || '');
-    if (
-      !Number.isFinite(price) ||
-      price <= 0 ||
-      !Number.isFinite(changePct) ||
-      /暂无|上一交易日收盘/.test(label) ||
-      (label && !label.startsWith(expectedLabelDate))
-    ) {
-      continue;
-    }
-    samples.push({
-      changePct,
-      weight: estimateWeight(stock)
-    });
-  }
-  if (samples.length < Math.ceil(ctx.constituents.length * 0.8)) return null;
-  const ordered = samples.map((sample) => sample.changePct).sort((a, b) => a - b);
-  const median = ordered[Math.floor(ordered.length / 2)];
-  const accepted = samples.filter(
-    (sample) =>
-      Number.isFinite(sample.weight) &&
-      sample.weight > 0 &&
-      Math.abs(sample.changePct - median) <= 15
-  );
-  if (accepted.length < Math.ceil(ctx.constituents.length * 0.75)) return null;
-  let weighted = 0;
-  let totalWeight = 0;
-  const rawTotalWeight = accepted.reduce((sum, sample) => sum + sample.weight, 0);
-  const maxSingleWeight = rawTotalWeight * 0.2;
-  for (const sample of accepted) {
-    const weight = Math.min(sample.weight, maxSingleWeight);
-    weighted += Math.max(-20, Math.min(20, sample.changePct)) * weight;
-    totalWeight += weight;
-  }
-  if (totalWeight <= 0) return null;
-  const changePct = weighted / totalWeight;
-  const price = previousClose * (1 + changePct / 100);
-  const tradeDate = sessionTradeDate(period, bounds.start + 60000);
-  const key = estimateSeriesKey(indexKey, period, tradeDate);
-  const bucket =
-    indexEstimateStore.series[key] ||
-    (indexEstimateStore.series[key] = {
-      index: indexKey,
-      period,
-      tradeDate,
-      previousClose,
-      points: [],
-      updatedAt: null
-    });
-  const points = Array.isArray(bucket.points) ? bucket.points : (bucket.points = []);
-  const bucketBaseline = num(bucket.previousClose);
-  if (
-    !Number.isFinite(bucketBaseline) ||
-    Math.abs(bucketBaseline - previousClose) > 0.0001 ||
-    estimatedSeriesHasSpikes(points)
-  ) {
-    points.splice(0, points.length);
-  }
-  bucket.previousClose = previousClose;
-  if (!points.length) {
-    points.push({
-      timestamp: bounds.start,
-      price: round(previousClose, 4),
-      changePct: 0,
-      coverage: 0,
-      source: '富途成分股撮合估算'
-    });
-  }
-  const last = points[points.length - 1];
-  const coverage = accepted.length / ctx.constituents.length;
-  const changed =
-    Math.abs(price - Number(last.price || 0)) >= 0.005 ||
-    Math.abs(changePct - Number(last.changePct || 0)) >= 0.001;
-  if (nowTs - last.timestamp < 15000) return null;
-  if (!changed && nowTs - last.timestamp < 60000) {
-    last.coverage = round(coverage, 4);
-    last.observedAt = new Date(nowTs).toISOString();
-    return null;
-  }
-  points.push({
-    timestamp: nowTs,
-    price: round(price, 4),
-    changePct: round(changePct, 4),
-    coverage: round(coverage, 4),
-    source: '富途成分股撮合估算'
-  });
-  if (points.length > 1600) points.splice(0, points.length - 1600);
-  bucket.updatedAt = new Date(nowTs).toISOString();
-  const cutoff = nowTs - 7 * 86400000;
-  for (const [seriesKey, series] of Object.entries(indexEstimateStore.series)) {
-    const updatedAt = Date.parse(series.updatedAt || '');
-    if (Number.isFinite(updatedAt) && updatedAt < cutoff) {
-      delete indexEstimateStore.series[seriesKey];
-    }
-  }
-  persistIndexEstimateSeries();
-  return { price, changePct, coverage };
-}
-
-function getEstimatedIndexSeries(indexKey, period, bounds) {
-  loadIndexEstimateSeries();
-  if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end)) {
-    return { rows: [], coverage: 0, source: null };
-  }
-  const tradeDate = sessionTradeDate(period, bounds.start + 60000);
-  const bucket =
-    indexEstimateStore.series[estimateSeriesKey(indexKey, period, tradeDate)];
-  if (!bucket?.points?.length) return { rows: [], coverage: 0, source: null };
-  if (!Number.isFinite(num(bucket.previousClose))) {
-    return { rows: [], coverage: 0, source: null };
-  }
-  if (estimatedSeriesHasSpikes(bucket.points)) {
-    return { rows: [], coverage: 0, source: null };
-  }
-  const rows = bucket.points
-    .filter(
-      (point) =>
-        Number.isFinite(point.timestamp) &&
-        point.timestamp >= bounds.start &&
-        point.timestamp <= bounds.end &&
-        Number.isFinite(point.price)
-    )
-    .sort((a, b) => a.timestamp - b.timestamp)
-    .map((point) => ({
-      time: formatEtTimestamp(point.timestamp),
-      ts: point.timestamp,
-      open: point.price,
-      high: point.price,
-      low: point.price,
-      close: point.price,
-      volume: null,
-      syntheticBaseline:
-        Math.abs(num(point.changePct)) < 1e-9 && num(point.coverage) === 0
-    }));
-  const latest = bucket.points[bucket.points.length - 1];
-  return {
-    rows,
-    coverage: Number(latest?.coverage || 0),
-    source: latest?.source || '富途成分股撮合估算'
-  };
-}
-
-function hasUsefulEstimatedSeries(series, bounds = null) {
-  const rows = series?.rows || [];
-  if (rows.length < 12) return false;
-  const uniquePrices = new Set(
-    rows.map((row) => Number(row.close).toFixed(2)).filter(Boolean)
-  ).size;
-  if (uniquePrices < 6) return false;
-  const span = rows[rows.length - 1].ts - rows[0].ts;
-  if (span < 5 * 60000) return false;
-  let largestGap = 0;
-  for (let index = 1; index < rows.length; index += 1) {
-    largestGap = Math.max(largestGap, rows[index].ts - rows[index - 1].ts);
-  }
-  if (largestGap > 6 * 60000) return false;
-  if (
-    bounds &&
-    Number.isFinite(bounds.start) &&
-    rows[0].ts - bounds.start > 10 * 60000
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function hasUsefulSyntheticSeries(rows, bounds = null) {
-  const validRows = (rows || []).filter(
-    (row) => Number.isFinite(row.close) && Number.isFinite(row.ts)
-  );
-  if (validRows.length < 6) return false;
-  const uniquePrices = new Set(
-    validRows.map((row) => Number(row.close).toFixed(2))
-  ).size;
-  if (uniquePrices < 3) return false;
-  if (validRows[validRows.length - 1].ts - validRows[0].ts < 3 * 60000) {
-    return false;
-  }
-  let largestGap = 0;
-  for (let index = 1; index < validRows.length; index += 1) {
-    largestGap = Math.max(largestGap, validRows[index].ts - validRows[index - 1].ts);
-  }
-  if (largestGap > 8 * 60000) return false;
-  if (
-    bounds &&
-    Number.isFinite(bounds.start) &&
-    validRows[0].ts - bounds.start > 15 * 60000
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function persistIndexEstimateSeries() {
-  if (indexEstimatePersistInFlight) return;
-  const now = Date.now();
-  const waitMs = 15000 - (now - indexEstimatePersistTimestamp);
-  if (waitMs > 0) {
-    if (!indexEstimatePersistTimer) {
-      indexEstimatePersistTimer = setTimeout(() => {
-        indexEstimatePersistTimer = null;
-        persistIndexEstimateSeries();
-      }, waitMs);
-    }
-    return;
-  }
-  indexEstimatePersistTimestamp = now;
-  indexEstimatePersistInFlight = true;
-  try {
-    ensureDirs();
-    const payload = {
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      series: indexEstimateStore.series
-    };
-    zlib.gzip(Buffer.from(JSON.stringify(payload)), { level: 6 }, (err, compressed) => {
-      if (err) {
-        indexEstimatePersistInFlight = false;
-        console.error('压缩指数撮合序列失败。', err.message);
-        return;
-      }
-      const tempFile = `${INDEX_ESTIMATE_FILE}.tmp`;
-      fs.writeFile(tempFile, compressed, (writeError) => {
-        if (writeError) {
-          indexEstimatePersistInFlight = false;
-          console.error('写入指数撮合序列失败。', writeError.message);
-          return;
-        }
-        fs.rename(tempFile, INDEX_ESTIMATE_FILE, (renameError) => {
-          indexEstimatePersistInFlight = false;
-          if (renameError) console.error('替换指数撮合序列失败。', renameError.message);
-        });
-      });
-    });
-  } catch (err) {
-    indexEstimatePersistInFlight = false;
-    console.error('生成指数撮合序列失败。', err.message);
-  }
-}
-
-function persistIndexEstimateSeriesSync() {
-  try {
-    ensureDirs();
-    const payload = {
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      series: indexEstimateStore.series
-    };
-    const compressed = zlib.gzipSync(Buffer.from(JSON.stringify(payload)), { level: 6 });
-    const tempFile = `${INDEX_ESTIMATE_FILE}.tmp`;
-    fs.writeFileSync(tempFile, compressed);
-    fs.renameSync(tempFile, INDEX_ESTIMATE_FILE);
-  } catch (err) {
-    console.error('退出前保存指数撮合序列失败。', err.message);
-  }
 }
 
 const persistTimestamps = new Map();
@@ -3138,8 +2807,11 @@ function buildSyntheticIndexSeries(
   preClose,
   relativeToFirst = false,
   sectorKey = null,
-  bounds = null
+  bounds = null,
+  options = null
 ) {
+  // 指数图只保留成分股分钟涨跌幅。快照涨跌幅若用另一套昨收，接到线尾会垂直掉下去。
+  const preserveMinutePath = Boolean(options?.preserveMinutePath);
   const ctx = contexts?.[indexKey];
   if (!ctx?.constituents) return [];
   const nowTs = Date.now();
@@ -3209,6 +2881,7 @@ function buildSyntheticIndexSeries(
       ? Math.max(...pointChanges) - Math.min(...pointChanges)
       : 0;
     const shouldRebuildFromSnapshot =
+      !preserveMinutePath &&
       livePeriod &&
       Number.isFinite(snapshotChangePct) &&
       (points.length === 0 ||
@@ -3244,7 +2917,12 @@ function buildSyntheticIndexSeries(
           syntheticBaseline: index === 0
         };
       });
-    } else if (livePeriod && points.length && Number.isFinite(snapshotChangePct)) {
+    } else if (
+      !preserveMinutePath &&
+      livePeriod &&
+      points.length &&
+      Number.isFinite(snapshotChangePct)
+    ) {
       const lastPoint = points[points.length - 1];
       const lastChange = num(lastPoint.changePct);
       if (!Number.isFinite(lastChange) || Math.abs(lastChange - snapshotChangePct) > 0.001) {
@@ -3270,6 +2948,7 @@ function buildSyntheticIndexSeries(
       }
     }
     if (
+      !preserveMinutePath &&
       livePeriod &&
       !shouldRebuildFromSnapshot &&
       points.length === 0 &&
@@ -3708,27 +3387,6 @@ function periodHasWalkedMinutes(indexKey, period, bounds, minimumNames = 3) {
     if (covered >= minimumNames) return true;
   }
   return false;
-}
-
-function combineSessionFragment(
-  indexKey,
-  sessionPeriod,
-  windowBounds,
-  baseline,
-  relativeToFirst,
-  preferredRows
-) {
-  const synthetic = buildSyntheticIndexSeries(
-    indexKey,
-    sessionPeriod,
-    baseline,
-    relativeToFirst,
-    null,
-    windowBounds
-  );
-  const estimated = getEstimatedIndexSeries(indexKey, sessionPeriod, windowBounds).rows || [];
-  const remembered = readSessionSeries(indexKey, sessionPeriod, windowBounds);
-  return mergeIndexSeries([remembered, estimated, synthetic, preferredRows], windowBounds);
 }
 
 function isOpenDListening() {
@@ -4546,9 +4204,6 @@ async function refreshDataInner(indexKey) {
     totalStocks: constituents.length
   };
   ctx.status = status;
-  if (['pre', 'post', 'overnight'].includes(session)) {
-    recordEstimatedIndexPoint(indexKey, session, now);
-  }
   persistStore(def.snapshotFile, store);
   persistMinuteSnapshots();
 }
@@ -5937,7 +5592,15 @@ async function repairIndexSeries(indexKey, period) {
   const beforeRows =
     period === 'regular' && beforeTrend?.rows?.length
       ? beforeTrend.rows
-      : buildSyntheticIndexSeries(indexKey, period === 'full' ? currentSession : period, beforePreClose);
+      : buildSyntheticIndexSeries(
+          indexKey,
+          period === 'full' ? currentSession : period,
+          beforePreClose,
+          false,
+          null,
+          null,
+          { preserveMinutePath: true }
+        );
   const before = diagnoseIndexRows(
     beforeRows,
     beforePreClose,
@@ -5975,15 +5638,32 @@ async function repairIndexSeries(indexKey, period) {
   } else if (period === 'full') {
     rows = mergeIndexSeries(
       [
-        buildSyntheticIndexSeries(indexKey, 'overnight', preClose),
-        buildSyntheticIndexSeries(indexKey, 'pre', preClose),
-        trend?.rows?.length ? trend.rows : buildSyntheticIndexSeries(indexKey, 'regular', preClose),
-        buildSyntheticIndexSeries(indexKey, 'post', preClose)
+        buildSyntheticIndexSeries(indexKey, 'overnight', preClose, false, null, null, {
+          preserveMinutePath: true
+        }),
+        buildSyntheticIndexSeries(indexKey, 'pre', preClose, false, null, null, {
+          preserveMinutePath: true
+        }),
+        trend?.rows?.length
+          ? trend.rows
+          : buildSyntheticIndexSeries(indexKey, 'regular', preClose, false, null, null, {
+              preserveMinutePath: true
+            }),
+        buildSyntheticIndexSeries(indexKey, 'post', preClose, false, null, null, {
+          preserveMinutePath: true
+        })
       ],
       bounds
     );
   } else {
-    rows = mergeIndexSeries([buildSyntheticIndexSeries(indexKey, period, preClose)], bounds);
+    rows = mergeIndexSeries(
+      [
+        buildSyntheticIndexSeries(indexKey, period, preClose, false, null, bounds, {
+          preserveMinutePath: true
+        })
+      ],
+      bounds
+    );
   }
   const after = diagnoseIndexRows(rows, preClose, period, currentSession);
   const issueText = before.issues.length ? before.issues.join('、') : '未发现异常';
@@ -6725,163 +6405,67 @@ const server = http.createServer(async (req, res) => {
         period === 'post' && Number.isFinite(regularBaseline)
           ? regularBaseline
           : preClose;
-      const periodSourceRows =
-        period === 'regular' || period === 'full'
-          ? regularSourceRows
-          : buildSyntheticIndexSeries(
+      let rows = [];
+      let source = '成分股真实分钟走势加权合成';
+      let estimatedMode = false;
+      let estimatedCoverage = 0;
+      const minutePath = { preserveMinutePath: true };
+      if (period === 'regular') {
+        const officialRegular = mergeIndexSeries([regularSourceRows], bounds);
+        if (officialRegular.length >= 2) {
+          rows = officialRegular;
+          source =
+            historicalRegularFallback?.source ||
+            trend?.source ||
+            '指数分时';
+          estimatedMode = Boolean(historicalRegularFallback?.rows?.length);
+          estimatedCoverage = historicalRegularFallback?.estimatedCoverage || 0;
+        } else {
+          rows = mergeIndexSeries(
+            [
+              buildSyntheticIndexSeries(
+                indexKey,
+                'regular',
+                preClose,
+                false,
+                null,
+                bounds,
+                minutePath
+              )
+            ],
+            bounds
+          );
+        }
+      } else if (period === 'full') {
+        rows = mergeIndexSeries(
+          ['overnight', 'pre', 'regular', 'post'].map((sessionPeriod) =>
+            buildSyntheticIndexSeries(
+              indexKey,
+              sessionPeriod,
+              preClose,
+              false,
+              null,
+              sessionBounds(sessionPeriod, sessionRef),
+              minutePath
+            )
+          ),
+          bounds
+        );
+      } else {
+        rows = mergeIndexSeries(
+          [
+            buildSyntheticIndexSeries(
               indexKey,
               period,
-              periodBaseline,
-              period === 'post' || (viewingHistorical && period === 'pre'),
+              preClose,
+              false,
               null,
-              bounds
-            );
-      let rows = [];
-      let source =
-        historicalRegularFallback?.source ||
-        trend?.source ||
-        '富途成分股加权合成';
-      let estimatedMode = Boolean(historicalRegularFallback?.rows?.length);
-      let estimatedCoverage = historicalRegularFallback?.estimatedCoverage || 0;
-      const regularRows = mergeIndexSeries([regularSourceRows], bounds);
-      if (period === 'regular' || period === 'full') {
-        if (period === 'regular') {
-          const syntheticRegular = buildSyntheticIndexSeries(
-            indexKey,
-            'regular',
-            preClose,
-            false,
-            null,
-            bounds
-          );
-          rows = mergeIndexSeries([syntheticRegular, regularRows], bounds);
-          if (historicalRegularFallback?.rows?.length) {
-            source = `${historicalRegularFallback.source} · 历史分钟兜底`;
-          }
-        } else {
-          const regularWindow = sessionBounds('regular', sessionRef);
-          const overnightWindow = sessionBounds('overnight', sessionRef);
-          const preWindow = sessionBounds('pre', sessionRef);
-          const postWindow = sessionBounds('post', sessionRef);
-          const postBaseline = Number.isFinite(historicalRegularClose)
-            ? historicalRegularClose
-            : preClose;
-          const overnightRows = combineSessionFragment(
-            indexKey,
-            'overnight',
-            overnightWindow,
-            preClose,
-            false,
-            []
-          );
-          const preRows = combineSessionFragment(
-            indexKey,
-            'pre',
-            preWindow,
-            preClose,
-            viewingHistorical,
-            []
-          );
-          const regularFragment = combineSessionFragment(
-            indexKey,
-            'regular',
-            regularWindow,
-            preClose,
-            false,
-            regularRows
-          );
-          const postRows = combineSessionFragment(
-            indexKey,
-            'post',
-            postWindow,
-            postBaseline,
-            viewingHistorical,
-            []
-          );
-          rememberSessionSeries(indexKey, 'overnight', overnightWindow, overnightRows);
-          rememberSessionSeries(indexKey, 'pre', preWindow, preRows);
-          rememberSessionSeries(indexKey, 'regular', regularWindow, regularFragment);
-          rememberSessionSeries(indexKey, 'post', postWindow, postRows);
-          rows = mergeIndexSeries(
-            [overnightRows, preRows, regularFragment, postRows],
-            bounds
-          );
-          const extendedCount =
-            overnightRows.length + preRows.length + postRows.length;
-          estimatedMode = extendedCount > 1;
-          estimatedCoverage = extendedCount ? 1 : 0;
-          const regularLabel =
-            trend?.source || (regularSourceRows.length ? '成分股分钟' : '指数行情');
-          source = extendedCount
-            ? `完整分时合并 + ${regularLabel}`
-            : trend
-              ? `富途成分股 + ${trend.source || '指数行情'}`
-              : '富途成分股加权合成';
-        }
-      } else {
-        const estimated = getEstimatedIndexSeries(indexKey, period, bounds);
-        const syntheticRows = mergeIndexSeries([periodSourceRows], bounds);
-        const syntheticUseful = hasUsefulSyntheticSeries(syntheticRows, bounds);
-        if (syntheticUseful) {
-          rows = mergeIndexSeries([estimated.rows, syntheticRows], bounds);
-          estimatedMode = true;
-          const members = contexts[indexKey]?.constituents || [];
-          let totalWeight = 0;
-          let coveredWeight = 0;
-          for (const item of members) {
-            const stock = contexts[indexKey]?.store?.[item.symbol];
-            const weight = indexCandidateWeight(indexKey, item, stock);
-            totalWeight += weight;
-            if (collectStockMinutePoints(stock, period).length > 1) coveredWeight += weight;
-          }
-          estimatedCoverage = totalWeight ? coveredWeight / totalWeight : 0;
-          source = '成分股真实分钟走势加权合成';
-        } else if (hasUsefulEstimatedSeries(estimated, bounds)) {
-          rows = mergeIndexSeries([syntheticRows, estimated.rows], bounds);
-          estimatedMode = true;
-          estimatedCoverage = estimated.coverage;
-          source = estimated.source;
-        } else {
-          rows = mergeIndexSeries([estimated.rows, syntheticRows], bounds);
-          source =
-            period === currentSession
-              ? '成分股加权形态估算'
-              : baseline?.stale
-                ? '成分股加权 + 指数快照缓存'
-                : baseline
-                  ? '成分股加权 + 东方财富指数快照'
-                  : '成分股加权合成';
-        }
-      }
-      if (
-        viewingHistorical &&
-        (period === 'pre' || period === 'post') &&
-        rows.length < 4
-      ) {
-        const shape = buildFallbackShape(indexKey, bounds);
-        const endPrice = estimatePeriodPrice(indexKey, period, periodBaseline);
-        const baselinePrice = Number(periodBaseline);
-        const shapeMoves =
-          Number.isFinite(endPrice) &&
-          (!Number.isFinite(baselinePrice) ||
-            Math.abs(endPrice - baselinePrice) >
-              Math.max(0.05, Math.abs(baselinePrice) * 0.0001));
-        if (shape?.length && shapeMoves) {
-          rows = shape.map((sample) => {
-            const close =
-              periodBaseline + (endPrice - periodBaseline) * sample.ratio;
-            return {
-              time: formatEtTimestamp(sample.timestamp),
-              ts: sample.timestamp,
-              open: close,
-              high: close,
-              low: close,
-              close,
-              volume: null
-            };
-          });
-          source = `${source} · 形态估算`;
-        }
+              bounds,
+              minutePath
+            )
+          ],
+          bounds
+        );
       }
       if (!rows.length && viewingHistorical) {
         const fallbackTask = getHistoricalIndexFallbackPayload(indexKey, period, 1);
@@ -6909,24 +6493,6 @@ const server = http.createServer(async (req, res) => {
           }
         }
       }
-      rows = ensureSeriesStart(rows, bounds, preClose ?? rows[0]?.close);
-      rows = trimArtificialSessionBaseline(rows, period, bounds, preClose);
-      if (period === 'post' && Number.isFinite(periodBaseline) && rows.length) {
-        rows[0] = {
-          ...rows[0],
-          open: periodBaseline,
-          high: periodBaseline,
-          low: periodBaseline,
-          close: periodBaseline
-        };
-      }
-      if (period === 'full') {
-        const carried = ['overnight', 'pre', 'regular', 'post'].flatMap((sessionPeriod) =>
-          readSessionSeries(indexKey, sessionPeriod, sessionBounds(sessionPeriod, sessionRef))
-        );
-        rows = mergeIndexSeries([carried, rows], bounds);
-      }
-      rows = rememberSessionSeries(indexKey, period, bounds, rows);
       const realPointCount = rows.filter(
         (row) => row && !row.syntheticBaseline && Number.isFinite(row.close)
       ).length;
@@ -7071,7 +6637,6 @@ const server = http.createServer(async (req, res) => {
 async function start() {
   ensureDirs();
   loadIndexTrendSnapshots();
-  loadIndexEstimateSeries();
   for (const key of ['sox', 'ndx']) calibratePreviousCloseFromTrend(key);
   initContexts();
   await Promise.all(INDEX_KEYS.map((key) => refreshData(key)));
@@ -7113,7 +6678,6 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     persistStoresSync();
     persistMinuteSnapshotsSync();
     persistIndexTrendSnapshotsSync();
-    persistIndexEstimateSeriesSync();
     process.exit(0);
   });
 }

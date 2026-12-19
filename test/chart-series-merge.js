@@ -805,4 +805,60 @@ testMissingIndexBaseDoesNotScaleFrom1000();
 testProjectMultiDayPayloadStatsPerSlice();
 testRepairKeepsPreviousClose();
 testAiFullStopsOnCompletedUsDay();
+testPreserveMinutePathKeepsWeightedLevel();
 console.log('chart series merge tests passed');
+
+function testPreserveMinutePathKeepsWeightedLevel() {
+  const now = Date.parse('2026-12-10T12:20:00Z');
+  const pre = server.sessionBounds('pre', now);
+  const anchor = 9228.14;
+  const points = [];
+  for (let ts = pre.start + 60000; ts <= now - 60000; ts += 60000) {
+    points.push({
+      timestamp: ts,
+      price: 102 + ((ts / 60000) % 5) * 0.02,
+      changePct: 2
+    });
+  }
+  const RealDate = Date;
+  global.Date = class extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) return new RealDate(now);
+      return new RealDate(...args);
+    }
+    static now() {
+      return now;
+    }
+  };
+  try {
+    server.__setContexts({
+      sox: {
+        constituents: [{ symbol: 'NVDA', public: true }],
+        store: {
+          NVDA: {
+            prevClose: 100,
+            marketCap: 1000,
+            regular: { price: 100 },
+            pre: { price: 99.3, changePct: -0.7, time: '', label: '' },
+            minutes: { pre: points, regular: [], post: [], overnight: [] }
+          }
+        }
+      }
+    });
+    const kept = server.buildSyntheticIndexSeries('sox', 'pre', anchor, false, null, pre, {
+      preserveMinutePath: true
+    });
+    const spliced = server.buildSyntheticIndexSeries('sox', 'pre', anchor, false, null, pre);
+    assert.ok(kept.length > 10, `kept ${kept.length}`);
+    const keptLast = kept[kept.length - 1].close;
+    assert.ok(Math.abs(keptLast / anchor - 1.02) < 0.002, `kept level ${keptLast}`);
+    assert.ok(Math.abs(keptLast - kept[kept.length - 2].close) / anchor < 0.002);
+    assert.ok(
+      Math.abs(spliced[spliced.length - 1].close / anchor - 0.993) < 0.004,
+      `spliced level ${spliced[spliced.length - 1].close}`
+    );
+    assert.ok(spliced[spliced.length - 1].close < keptLast - anchor * 0.01);
+  } finally {
+    global.Date = RealDate;
+  }
+}
