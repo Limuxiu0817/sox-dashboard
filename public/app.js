@@ -280,6 +280,13 @@ function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;
 }
 
+function setFigure(el, text) {
+  if (!el) return;
+  const value = text == null || text === '' ? '--' : String(text);
+  if (el.textContent !== value) el.textContent = value;
+  el.classList.toggle('is-empty', value === '--');
+}
+
 function compareBy(key) {
   return (a, b) => {
     const av = a[key]?.changePct;
@@ -349,7 +356,7 @@ function updateMetric(cell, sessionValue, sorted) {
   cell.signature = signature;
   cell.td.classList.toggle('sorted', Boolean(sorted));
   cell.metric.className = `metric ${cls}`;
-  cell.chg.textContent = price === null ? '--' : formatPct(changePct);
+  setFigure(cell.chg, price === null ? '--' : formatPct(changePct));
   cell.px.textContent = price === null ? '' : formatPrice(price);
 }
 
@@ -425,8 +432,11 @@ function renderTable() {
     PERIOD_KEYS.forEach((key) => {
       updateMetric(entry.cells.periods[key], stock[key], key === state.sortKey);
     });
-    setText(entry.cells.liveValue, formatPrice(stock.full?.price));
-    entry.cells.price.className = `price-col live-${metricClass(stock.full?.changePct)}`;
+    setFigure(entry.cells.liveValue, formatPrice(stock.full?.price));
+    const displayedChange = PERIOD_KEYS.includes(state.sortKey)
+      ? stock[state.sortKey]?.changePct
+      : stock.full?.changePct;
+    entry.cells.price.className = `price-col live-${metricClass(displayedChange)}`;
     const timeLabel =
       state.sortKey === 'marketCap'
         ? stock.full?.label || '--'
@@ -584,25 +594,25 @@ function resetIndexChart(message) {
   state.indexChartRows = null;
   state.indexChartBounds = null;
   state.indexChartMeta = null;
-  els.indexChartPrice.textContent = '--';
   els.indexChartPrice.className = 'placeholder';
-  els.indexChartChange.textContent = '--';
-  els.indexChartChangeValue.textContent = '--';
   els.indexChartChange.className = 'flat';
   els.indexChartChangeValue.className = 'flat';
+  setFigure(els.indexChartPrice, '--');
+  setFigure(els.indexChartChange, '--');
+  setFigure(els.indexChartChangeValue, '--');
   els.indexChartRange.hidden = true;
-  els.indexChartHigh.textContent = '--';
-  els.indexChartLow.textContent = '--';
-  els.indexChartYearHigh.textContent = '--';
-  els.indexChartYearLow.textContent = '--';
-  els.indexChartOpen.textContent = '--';
-  els.indexChartAverage.textContent = '--';
-  els.indexChartPreClose.textContent = '--';
-  els.indexChartAmplitude.textContent = '--';
-  els.indexChartAdvances.textContent = '--';
-  els.indexChartDeclines.textContent = '--';
-  els.indexChartUnchanged.textContent = '--';
-  els.indexChartConstituents.textContent = '--';
+  setFigure(els.indexChartHigh, '--');
+  setFigure(els.indexChartLow, '--');
+  setFigure(els.indexChartYearHigh, '--');
+  setFigure(els.indexChartYearLow, '--');
+  setFigure(els.indexChartOpen, '--');
+  setFigure(els.indexChartAverage, '--');
+  setFigure(els.indexChartPreClose, '--');
+  setFigure(els.indexChartAmplitude, '--');
+  setFigure(els.indexChartAdvances, '--');
+  setFigure(els.indexChartDeclines, '--');
+  setFigure(els.indexChartUnchanged, '--');
+  setFigure(els.indexChartConstituents, '--');
   els.indexChartSource.textContent = message || '正在读取指数分时';
   els.indexChartStart.textContent = '--:--';
   els.indexChartEnd.textContent = '--:--';
@@ -633,7 +643,7 @@ function renderAiSectorLegend(payload) {
     const value = document.createElement('em');
     value.className = Number.isFinite(sector.changePct)
       ? metricClass(sector.changePct)
-      : 'flat';
+      : 'flat is-empty';
     value.textContent = Number.isFinite(sector.changePct)
       ? formatPct(sector.changePct)
       : '--';
@@ -663,27 +673,28 @@ function updateIndexOverview(payload) {
   els.indexChartSource.textContent = `${payload.source || '指数分时'}${coverage}${
     payload.stale ? ' · 数据延迟' : ''
   }`;
-  els.indexChartPrice.textContent = formatPrice(price);
-  els.indexChartChange.textContent = formatPct(changePct);
-  els.indexChartChangeValue.textContent = formatChangeValue(changeValue);
-  els.indexChartHigh.textContent = formatPrice(payload.rangeHigh);
-  els.indexChartLow.textContent = formatPrice(payload.rangeLow);
-  els.indexChartYearHigh.textContent = formatPrice(payload.week52High);
-  els.indexChartYearLow.textContent = formatPrice(payload.week52Low);
-  els.indexChartOpen.textContent = formatPrice(payload.openPrice);
-  els.indexChartAverage.textContent = formatPrice(payload.averagePrice);
-  els.indexChartPreClose.textContent = formatPrice(preClose);
-  els.indexChartAmplitude.textContent = Number.isFinite(payload.amplitude)
-    ? `${Number(payload.amplitude).toFixed(2)}%`
-    : '--';
-  els.indexChartAdvances.textContent = formatInteger(payload.advances);
-  els.indexChartDeclines.textContent = formatInteger(payload.declines);
-  els.indexChartUnchanged.textContent = formatInteger(payload.unchanged);
-  els.indexChartConstituents.textContent = formatInteger(payload.constituentCount);
-  renderAiSectorLegend(payload);
   els.indexChartChange.className = cls;
   els.indexChartChangeValue.className = cls;
   els.indexChartPrice.className = cls;
+  setFigure(els.indexChartPrice, formatPrice(price));
+  setFigure(els.indexChartChange, formatPct(changePct));
+  setFigure(els.indexChartChangeValue, formatChangeValue(changeValue));
+  setFigure(els.indexChartHigh, formatPrice(payload.rangeHigh));
+  setFigure(els.indexChartLow, formatPrice(payload.rangeLow));
+  setFigure(els.indexChartYearHigh, formatPrice(payload.week52High));
+  setFigure(els.indexChartYearLow, formatPrice(payload.week52Low));
+  setFigure(els.indexChartOpen, formatPrice(payload.openPrice));
+  setFigure(els.indexChartAverage, formatPrice(payload.averagePrice));
+  setFigure(els.indexChartPreClose, formatPrice(preClose));
+  setFigure(
+    els.indexChartAmplitude,
+    Number.isFinite(payload.amplitude) ? `${Number(payload.amplitude).toFixed(2)}%` : '--'
+  );
+  setFigure(els.indexChartAdvances, formatInteger(payload.advances));
+  setFigure(els.indexChartDeclines, formatInteger(payload.declines));
+  setFigure(els.indexChartUnchanged, formatInteger(payload.unchanged));
+  setFigure(els.indexChartConstituents, formatInteger(payload.constituentCount));
+  renderAiSectorLegend(payload);
   if (payload.bounds) {
     els.indexChartStart.textContent = formatIndexTime(payload.bounds.start);
     els.indexChartEnd.textContent = formatIndexTime(payload.bounds.end);
@@ -949,14 +960,16 @@ function drawIndexChart(rows, bounds, payload = {}) {
   const minIndex = values.indexOf(minimum);
   const rangeHigh = Number.isFinite(payload.rangeHigh) ? payload.rangeHigh : maximum;
   const rangeLow = Number.isFinite(payload.rangeLow) ? payload.rangeLow : minimum;
-  els.indexChartHigh.textContent = rangeHigh.toFixed(2);
-  els.indexChartLow.textContent = rangeLow.toFixed(2);
-  els.indexChartAmplitude.textContent =
+  setFigure(els.indexChartHigh, rangeHigh.toFixed(2));
+  setFigure(els.indexChartLow, rangeLow.toFixed(2));
+  setFigure(
+    els.indexChartAmplitude,
     Number.isFinite(payload.amplitude)
       ? `${payload.amplitude.toFixed(2)}%`
       : preClose !== null && preClose !== 0
         ? `${(((rangeHigh - rangeLow) / preClose) * 100).toFixed(2)}%`
-        : '--';
+        : '--'
+  );
   els.indexChartRange.hidden = false;
   const marker = (index, value, markerColor) => {
     const x = xAt(times[index]);
@@ -1222,7 +1235,7 @@ function drawMinuteChart(rows, bounds) {
     return cumulativeVolume > 0 ? cumulativePriceVolume / cumulativeVolume : null;
   });
   const latestVwap = [...vwapValues].reverse().find((value) => Number.isFinite(value));
-  els.modalVwap.textContent = formatPrice(latestVwap);
+  setFigure(els.modalVwap, formatPrice(latestVwap));
   const liveStock = state.data?.stocks?.find((item) => item.symbol === state.modalStockSymbol);
   const livePrice = liveStock?.[state.modalPeriod]?.price;
   const liveRangeHigh = Number(liveStock?.[state.modalPeriod]?.high);
@@ -1248,14 +1261,14 @@ function drawMinuteChart(rows, bounds) {
         ...validRows.map((row) => (Number.isFinite(Number(row.low)) ? Number(row.low) : row.close))
       );
   const endText = livePeriod ? '--' : lastPrice.toFixed(2);
-  els.summaryStart.textContent = firstPrice.toFixed(2);
-  els.summaryEnd.textContent = endText;
-  els.summaryRangeHigh.textContent = periodHigh.toFixed(2);
-  els.summaryRangeLow.textContent = periodLow.toFixed(2);
   els.summaryStart.className = comparePriceClass(firstPrice, previousClose);
   els.summaryEnd.className = comparePriceClass(endText, previousClose);
   els.summaryRangeHigh.className = comparePriceClass(periodHigh, previousClose);
   els.summaryRangeLow.className = comparePriceClass(periodLow, previousClose);
+  setFigure(els.summaryStart, firstPrice.toFixed(2));
+  setFigure(els.summaryEnd, endText);
+  setFigure(els.summaryRangeHigh, periodHigh.toFixed(2));
+  setFigure(els.summaryRangeLow, periodLow.toFixed(2));
   const rawRange = max - min || Math.abs(max) * 0.01 || 1;
   const paddedMin = min - rawRange * 0.06;
   const paddedMax = max + rawRange * 0.06;
@@ -1412,18 +1425,18 @@ function resetChartView(message) {
   state.modalBounds = null;
   clearChartCanvas();
   els.chartNote.hidden = true;
-  els.modalVwap.textContent = '--';
   if (els.modalVwap?.parentElement) els.modalVwap.parentElement.hidden = true;
-  els.summaryStart.textContent = '--';
-  els.summaryEnd.textContent = '--';
-  els.summaryRangeHigh.textContent = '--';
-  els.summaryRangeLow.textContent = '--';
-  els.summaryHigh.textContent = '--';
-  els.summaryLow.textContent = '--';
   els.summaryStart.className = 'flat';
   els.summaryEnd.className = 'flat';
   els.summaryRangeHigh.className = 'flat';
   els.summaryRangeLow.className = 'flat';
+  setFigure(els.modalVwap, '--');
+  setFigure(els.summaryStart, '--');
+  setFigure(els.summaryEnd, '--');
+  setFigure(els.summaryRangeHigh, '--');
+  setFigure(els.summaryRangeLow, '--');
+  setFigure(els.summaryHigh, '--');
+  setFigure(els.summaryLow, '--');
   if (message) {
     els.chartMessage.textContent = message;
     els.chartMessage.hidden = false;
@@ -1530,8 +1543,8 @@ async function loadStockMeta(symbol) {
   if (!symbol) return;
   const cached = state.metaCache.get(symbol);
   if (cached) {
-    els.summaryHigh.textContent = cached.high?.toFixed?.(2) || '--';
-    els.summaryLow.textContent = cached.low?.toFixed?.(2) || '--';
+    setFigure(els.summaryHigh, cached.high?.toFixed?.(2) || '--');
+    setFigure(els.summaryLow, cached.low?.toFixed?.(2) || '--');
     return cached;
   }
   try {
@@ -1544,14 +1557,14 @@ async function loadStockMeta(symbol) {
     const meta = { high: data.high, low: data.low };
     state.metaCache.set(symbol, meta);
     if (state.modalStockSymbol === symbol) {
-      els.summaryHigh.textContent = meta.high?.toFixed?.(2) || '--';
-      els.summaryLow.textContent = meta.low?.toFixed?.(2) || '--';
+      setFigure(els.summaryHigh, meta.high?.toFixed?.(2) || '--');
+      setFigure(els.summaryLow, meta.low?.toFixed?.(2) || '--');
     }
     return meta;
   } catch {
     if (state.modalStockSymbol === symbol) {
-      els.summaryHigh.textContent = '--';
-      els.summaryLow.textContent = '--';
+      setFigure(els.summaryHigh, '--');
+      setFigure(els.summaryLow, '--');
     }
     return null;
   }
@@ -1602,27 +1615,33 @@ function updateModalHeader() {
   const stock = state.data.stocks.find((item) => item.symbol === state.modalStockSymbol);
   if (!stock) return;
   const periodValue = stock[state.modalPeriod] || {};
-  els.modalPrice.textContent = formatPrice(periodValue.price);
   els.modalPrice.className = `modal-price ${comparePriceClass(
     periodValue.price,
     stock.prevClose
   )}`;
+  setFigure(els.modalPrice, formatPrice(periodValue.price));
   if (isLiveModalPeriod()) {
-    els.modalChange.textContent = formatPct(periodValue.changePct);
     els.modalChange.className = `modal-change ${metricClass(periodValue.changePct)}`;
-    els.modalChangeValue.textContent = formatChangeValue(
-      Number.isFinite(periodValue.price) && Number.isFinite(stock.prevClose)
-        ? periodValue.price - stock.prevClose
-        : null
-    );
     els.modalChangeValue.className = `modal-change-value ${metricClass(periodValue.changePct)}`;
+    setFigure(els.modalChange, formatPct(periodValue.changePct));
+    setFigure(
+      els.modalChangeValue,
+      formatChangeValue(
+        Number.isFinite(periodValue.price) && Number.isFinite(stock.prevClose)
+          ? periodValue.price - stock.prevClose
+          : null
+      )
+    );
   } else {
-    els.modalChange.textContent = '';
     els.modalChange.className = 'modal-change flat';
+    els.modalChange.textContent = '';
+    els.modalChange.classList.remove('is-empty');
+    els.modalChangeValue.className = 'modal-change-value flat';
     els.modalChangeValue.textContent = '';
+    els.modalChangeValue.classList.remove('is-empty');
   }
-  if (els.summaryPrevClose) els.summaryPrevClose.textContent = formatPrice(stock.prevClose);
-  if (els.summaryMarketCap) els.summaryMarketCap.textContent = formatMarketCap(stock.marketCap);
+  setFigure(els.summaryPrevClose, formatPrice(stock.prevClose));
+  setFigure(els.summaryMarketCap, formatMarketCap(stock.marketCap));
 }
 
 function renderStatus() {
@@ -1765,7 +1784,7 @@ function renderAiSectorPanel() {
     change.textContent = available ? formatPct(sector.changePct) : '暂无行情';
     top.append(name, change);
     const level = document.createElement('div');
-    level.className = 'ai-sector-level';
+    level.className = available ? 'ai-sector-level' : 'ai-sector-level is-empty';
     level.textContent = available ? formatPrice(sector.level) : '--';
     const meta = document.createElement('div');
     meta.className = 'ai-sector-meta';
@@ -1780,7 +1799,7 @@ function renderAiSectorPanel() {
       symbol.textContent = member.symbol;
       const memberChange = document.createElement('i');
       const memberAvailable = Number.isFinite(member.changePct);
-      memberChange.className = memberAvailable ? metricClass(member.changePct) : 'flat';
+      memberChange.className = memberAvailable ? metricClass(member.changePct) : 'flat is-empty';
       memberChange.textContent = memberAvailable ? formatPct(member.changePct) : '--';
       chip.title = member.name || member.symbol;
       chip.append(symbol, memberChange);
@@ -1934,7 +1953,7 @@ async function repairIndexChart() {
     state.repairingIndex = false;
     els.repairButton.disabled = false;
     els.repairButton.classList.remove('loading', 'repairing');
-    els.repairButtonText.textContent = '刷新';
+    els.repairButtonText.textContent = '补线';
   }
 }
 
