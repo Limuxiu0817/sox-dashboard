@@ -93,6 +93,11 @@ async function check(index, base) {
       const multi = await request(url + '&days=2');
       assert.equal(replay.preClose, prices.at(-2));
       assert.equal(replay.price, multi.price);
+      if (period === 'full') {
+        assert.equal(replay.regularClose, prices.at(-1));
+        assert.equal(replay.regularPreClose, prices.at(-2));
+        assert.notEqual(replay.price, replay.regularClose);
+      }
       assert.equal(replay.rows.at(-1).ts, multi.rows.at(-1).ts);
     }
     for (const days of [2,3,4,5,10]) {

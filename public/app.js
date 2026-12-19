@@ -583,9 +583,35 @@ function viewIsLive() {
   return Boolean(state.data?.marketOpen);
 }
 
+function isReplay(payload) {
+  return state.data?.session === 'closed' || payload?.tradingDay === false;
+}
+
+function replayBadge(payload) {
+  const last = payload?.rows?.at(-1);
+  const day = last?.dayKey?.match(/^\d{4}-(\d{2})-(\d{2})$/);
+  if (day) return `回放 ${day[1]}/${day[2]}`;
+  const timestamp = payload?.multiDay && last?.ts ? last.ts : replayAnchor(payload);
+  if (!Number.isFinite(timestamp)) return '休市回放';
+  const parts = REPLAY_DAY_FORMATTER.formatToParts(new Date(timestamp));
+  const part = type => parts.find(item => item.type === type).value.padStart(2, '0');
+  return `回放 ${part('month')}/${part('day')}`;
+}
+
 function renderQuoteMode() {
-  const live = viewIsLive();
-  els.sessionBadge.textContent = live ? '实时更新' : '历史回放';
+  const closed = isReplay(state.indexChartMeta);
+  const badge = closed ? replayBadge(state.indexChartMeta) : '历史回放';
+  if (els.phoneSession) els.phoneSession.textContent = closed ? badge : state.data?.sessionLabel || '--';
+  if (els.phoneRefreshHint) {
+    els.phoneRefreshHint.textContent = closed
+      ? '非交易时段'
+      : state.data?.lastUpdated
+        ? `${Math.max(1, Number(state.data.nextRefreshIn) || 1)} 秒刷新`
+        : '等待数据';
+  }
+
+  const live = !closed && viewIsLive();
+  els.sessionBadge.textContent = live ? '实时更新' : badge;
   els.sessionBadge.classList.toggle('open', live);
 }
 
@@ -599,6 +625,7 @@ function resetIndexChart(message) {
   state.indexChartRows = null;
   state.indexChartBounds = null;
   state.indexChartMeta = null;
+  renderQuoteMode();
   els.indexChartPrice.className = 'placeholder';
   els.indexChartChange.className = 'flat';
   els.indexChartChangeValue.className = 'flat';
@@ -656,7 +683,21 @@ function renderAiSectorLegend(payload) {
   }
 }
 
-function updateIndexOverview(payload) {
+function replayFullDay(payload) {
+  return isReplay(payload) && payload.period === 'full' && !payload.multiDay && !(payload.days > 1);
+}
+
+function indexQuote(payload, point) {
+  if (!replayFullDay(payload)) return payload;
+  const preClose = payload.regularPreClose ?? payload.preClose;
+  const price = point?.close ?? payload.regularClose ??
+    payload.rows.findLast(row => row.regularClosePoint)?.close ?? null;
+  const changeValue = Number.isFinite(price) && preClose > 0 ? price - preClose : null;
+  const changePct = changeValue === null ? null : changeValue / preClose * 100;
+  return { price, preClose, changeValue, changePct };
+}
+
+function renderIndexQuote(payload) {
   const preClose = Number.isFinite(payload.preClose) ? payload.preClose : null;
   const price = Number.isFinite(payload.price) ? payload.price : null;
   const changePct = Number.isFinite(payload.changePct) ? payload.changePct : null;
@@ -667,6 +708,18 @@ function updateIndexOverview(payload) {
         ? price - preClose
         : null;
   const cls = metricClass(changePct);
+  els.indexChartChange.className = cls;
+  els.indexChartChangeValue.className = cls;
+  els.indexChartPrice.className = cls;
+  setFigure(els.indexChartPrice, formatPrice(price));
+  setFigure(els.indexChartChange, formatPct(changePct));
+  setFigure(els.indexChartChangeValue, formatChangeValue(changeValue));
+}
+
+function updateIndexOverview(payload) {
+  const quote = indexQuote(payload);
+  const preClose = quote.preClose;
+  renderIndexQuote(quote);
   els.indexChartTitle.textContent = indexDisplayName();
   syncViewTitle();
   renderQuoteMode();
@@ -677,12 +730,6 @@ function updateIndexOverview(payload) {
   els.indexChartSource.textContent = `${payload.source || '指数分时'}${coverage}${
     payload.stale ? ' · 数据延迟' : ''
   }`;
-  els.indexChartChange.className = cls;
-  els.indexChartChangeValue.className = cls;
-  els.indexChartPrice.className = cls;
-  setFigure(els.indexChartPrice, formatPrice(price));
-  setFigure(els.indexChartChange, formatPct(changePct));
-  setFigure(els.indexChartChangeValue, formatChangeValue(changeValue));
   setFigure(els.indexChartHigh, formatPrice(payload.rangeHigh));
   setFigure(els.indexChartLow, formatPrice(payload.rangeLow));
   setFigure(els.indexChartYearHigh, formatPrice(payload.week52High));
@@ -707,6 +754,9 @@ function updateIndexOverview(payload) {
 
 function drawIndexChart(rows, bounds, payload = {}) {
   const canvas = els.indexChart;
+  canvas.style.touchAction = replayFullDay(payload) ? 'pan-y' : '';
+  canvas.onpointerdown = canvas.onpointermove = null;
+  canvas.onpointerleave = canvas.onpointerup = canvas.onpointercancel = null;
   const shell = canvas.parentElement;
   const width = shell.clientWidth;
   const height = shell.clientHeight;
@@ -749,7 +799,7 @@ function drawIndexChart(rows, bounds, payload = {}) {
 
   const values = validRows.map((row) => row.close);
   const times = validRows.map((row) => row.ts);
-  const preClose = Number.isFinite(payload.preClose) ? payload.preClose : null;
+  const preClose = indexQuote(payload).preClose;
   const sectorValues = sectorSeries.flatMap((sector) =>
     sector.rows.map((row) => row.close)
   );
@@ -831,6 +881,18 @@ function drawIndexChart(rows, bounds, payload = {}) {
     }
     return pad.left + Math.min(1, Math.max(0, (time - startTime) / span)) * chartWidth;
   };
+  if (replayFullDay(payload)) {
+    canvas.onpointerdown = canvas.onpointermove = event => {
+      if (state.indexChartMeta !== payload) return;
+      const x = event.clientX - canvas.getBoundingClientRect().left;
+      const nearest = validRows.reduce((best, row) =>
+        Math.abs(xAt(row.ts) - x) < Math.abs(xAt(best.ts) - x) ? row : best);
+      renderIndexQuote(indexQuote(payload, nearest));
+    };
+    canvas.onpointerleave = canvas.onpointercancel = canvas.onpointerup = () => {
+      if (state.indexChartMeta === payload) renderIndexQuote(indexQuote(payload));
+    };
+  }
   const yAt = (value) => pad.top + ((max - value) / range) * chartHeight;
 
   ctx.font = '12px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
@@ -1061,6 +1123,9 @@ async function loadIndexChart(force = false) {
     }
     const partial = Boolean(payload.partial);
     const next = {
+      period,
+      regularClose: payload.regularClose ?? null,
+      regularPreClose: payload.regularPreClose ?? null,
       rows,
       bounds,
       preClose: payload.previousRegularClose ?? payload.preClose ?? null,
@@ -1862,14 +1927,6 @@ function renderPhoneChrome() {
   if (els.phoneSourceName) els.phoneSourceName.textContent = state.data.source || '--';
   if (els.phoneSourceDot) els.phoneSourceDot.className = els.sourceDot.className;
   if (els.phoneEtTime) els.phoneEtTime.textContent = state.data.etTime || '--:--';
-  if (els.phoneSession) els.phoneSession.textContent = state.data.sessionLabel || '--';
-  if (els.phoneRefreshHint) {
-    els.phoneRefreshHint.textContent = state.data.session === 'closed'
-      ? '休市回放'
-      : state.data.lastUpdated
-        ? `${Math.max(1, Number(state.data.nextRefreshIn) || 1)} 秒刷新`
-        : '等待数据';
-  }
 }
 
 function render() {
