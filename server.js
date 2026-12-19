@@ -5324,6 +5324,16 @@ function buildAiSectorSeries(period, bounds, currentSession) {
   });
 }
 
+// Keep price/change* tied to the series endpoint for existing API clients.
+function fullDayClose(rows, date, closes = {}) {
+  const end = periodSessionEndTs(date, 'regular');
+  const marked = rows.findLast(row => row.regularClosePoint && row.close > 0);
+  // The 16:00 bucket may already contain the first post-market trade.
+  const minute = rows.find(row => !row.syntheticBaseline && row.close > 0 &&
+    row.ts >= end - 60000 && row.ts <= end);
+  return closes[date] ?? marked?.close ?? minute?.close ?? null;
+}
+
 function buildAiIndexPayload(period) {
   const nowTs = Date.now();
   const currentEt = getEtParts(new Date(nowTs));
@@ -5379,6 +5389,8 @@ function buildAiIndexPayload(period) {
     bounds,
     preClose: 1000,
     previousRegularClose: 1000,
+    regularClose: period === 'full' ? fullDayClose(rows, etDateString(bounds.end - 60000)) : null,
+    regularPreClose: period === 'full' ? 1000 : null,
     price,
     changePct: round(changePct, 3),
     changeValue: round(Number.isFinite(price) ? price - 1000 : null, 3),
@@ -7441,6 +7453,9 @@ const server = http.createServer(async (req, res) => {
         seriesStartsLate(rows, bounds) ||
         (viewingHistorical && hydrationStillRunning && realPointCount < 2);
       const last = rows[rows.length - 1];
+      const closes = period === 'full'
+        ? { ...trendCloses(indexKey, trendMeta), ...dailyIndexCache.get(indexKey)?.closes }
+        : {};
       // 报价必须跟随当前所选时段的走势末点，否则夜盘/盘后会被常规盘快照价覆盖。
       const price = last?.close ?? baseline?.price ?? preClose;
       const changeValue =
@@ -7512,6 +7527,8 @@ const server = http.createServer(async (req, res) => {
         bounds,
         preClose,
         previousRegularClose: preClose,
+        regularClose: period === 'full' ? fullDayClose(rows, replayDate, closes) : null,
+        regularPreClose: period === 'full' ? closes[previousIndexDate(replayDate)] ?? preClose : null,
         openPrice:
           (!officialTrend && !estimatedMode && !viewingHistorical
             ? overviewQuote?.openPrice
@@ -7625,6 +7642,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 if (process.env.SOX_SKIP_LISTEN === '1') {
   module.exports = {
     stockPriceRanges,
+    fullDayClose,
     mergeIndexSeries,
     seriesStartsLate,
     rememberSessionSeries,

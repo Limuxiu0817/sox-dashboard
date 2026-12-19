@@ -2076,10 +2076,6 @@ body.page-top10 .index-tabs {
     text-align: right;
   }
 
-  .index-data-panel:has(.index-range[hidden]) .index-overview-quote {
-    grid-row: 1 / span 2;
-  }
-
   .index-overview-quote strong,
   .index-overview-quote strong.positive,
   .index-overview-quote strong.negative,
