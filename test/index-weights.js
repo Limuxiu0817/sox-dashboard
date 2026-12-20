@@ -235,9 +235,10 @@ async function testCoverage(key) {
   ]]));
   const now = Date.now();
   server.__historyCache.set(key + ':lb17:lim12:2026-12-19', { timestamp: now, members, rows });
-  global.fetch = async () => ({ json: async () => ({ chart: { result: [{
-    timestamp: [(regular - 86400000) / 1000, regular / 1000], indicators: { quote: [{ close: [1000, 1000] }] }
-  }] } }) });
+  global.fetch = async () => ({
+    ok: true,
+    json: async () => Array.from({ length: 20 }, (_, i) => ({ x: Date.parse(friday) - i * 86400000, y: 1000 }))
+  });
   for (const days of [1, 2, 3, 4, 5, 10]) {
     const replay = await request('/api/index-kline?fast=1&index=' + key + '&period=pre&days=' + days);
     near(replay.estimatedCoverage, weightCoverage(weights, covered));
