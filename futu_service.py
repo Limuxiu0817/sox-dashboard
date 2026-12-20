@@ -6,11 +6,13 @@
   {"id": 2, "op": "kline", "symbol": "NVDA", "period": "regular", "current": true, "tzOffset": -240}
   {"id": 3, "op": "meta", "symbol": "NVDA"}
   {"id": 4, "op": "ping"}
+  {"id": 5, "op": "index_daily", "symbol": ".NDX", "start": "2026-10-01", "end": "2026-12-18"}
 响应（每行一个 JSON）：
   {"id": 1, "ok": true, "rows": [...]} / {"id": 1, "ok": false, "error": "..."}
 """
 import argparse
 import json
+import math
 import sys
 import time
 from collections import OrderedDict
@@ -362,6 +364,27 @@ def fetch_history_range(ctx, symbol, days):
     ]
 
 
+def fetch_index_daily(ctx, symbol, start, end):
+    # The leading dot is part of the US index code (US..NDX / US..SOX).
+    if symbol not in (".NDX", ".SOX"):
+        raise ValueError("unsupported index")
+    code = futu_code(symbol)
+    ret, data, _ = ctx.request_history_kline(
+        code, start=start, end=end, ktype=KLType.K_DAY, autype=AuType.NONE,
+        session=Session.RTH, extended_time=False, max_count=100,
+    )
+    if ret != RET_OK or data is None:
+        return []
+    rows = []
+    for _, row in data.iterrows():
+        date = str(row.get("time_key", "")).split(" ")[0]
+        close = to_float(row.get("close"))
+        if (row.get("code") == code and start <= date <= end
+                and close and math.isfinite(close) and close > 0):
+            rows.append({"date": date, "close": close})
+    return rows
+
+
 def fetch_meta(ctx, symbol):
     now = datetime.now(timezone.utc)
     market, _ = split_market_code(symbol)
@@ -444,6 +467,11 @@ def main():
                     get_ctx(),
                     str(request.get("symbol", "")).strip().upper(),
                     int(request.get("days", 5)),
+                )
+                emit({"id": request_id, "ok": True, "rows": rows})
+            elif op == "index_daily":
+                rows = fetch_index_daily(
+                    get_ctx(), request["symbol"], request["start"], request["end"]
                 )
                 emit({"id": request_id, "ok": True, "rows": rows})
             elif op == "meta":

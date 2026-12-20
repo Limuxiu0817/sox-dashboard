@@ -1,4 +1,5 @@
 const http = require('http');
+const { createDailyCloses } = require('./index-closes');
 const {
   lastSeedDate, fallbackWeights, officialWeight, validatedWeights, modifiedWeights, rankedMembers, weightCoverage
 } = require('./index-weights');
@@ -20,7 +21,10 @@ const AI_SNAPSHOT_FILE = path.join(DATA_DIR, 'ai_snapshots.json');
 const ALL_TIME_META_FILE = path.join(DATA_DIR, 'all_time_meta.json');
 const MINUTE_SNAPSHOT_FILE =
   process.env.MINUTE_SNAPSHOT_FILE || path.join(DATA_DIR, 'minute_snapshots.json.gz');
-const INDEX_TREND_SNAPSHOT_FILE = path.join(DATA_DIR, 'index_trend_snapshots.json.gz');
+const INDEX_TREND_SNAPSHOT_FILE =
+  process.env.INDEX_TREND_SNAPSHOT_FILE || path.join(DATA_DIR, 'index_trend_snapshots.json.gz');
+const INDEX_DAILY_CLOSE_FILE = process.env.INDEX_DAILY_CLOSE_FILE ||
+  (process.env.SOX_SKIP_LISTEN === '1' ? null : path.join(DATA_DIR, 'index_daily_closes.json'));
 const INDEX_PRECLOSE_FILE = path.join(DATA_DIR, 'index_previous_close.json');
 const INDEX_YEAR_RANGE_FILE = path.join(DATA_DIR, 'index_year_range.json');
 const CONSTITUENTS_FILE = path.join(ROOT, 'constituents.json');
@@ -2758,7 +2762,10 @@ function scheduleBasketSave() {
 
 function indexTrendSnapshotPayload() {
   const baskets = {};
+  const indexes = {};
   for (const key of Object.keys(INDEX_MARKET_SECIDS)) {
+    const trend = cleanIndexTrend(key, indexTrendCache.get(key));
+    if (trend) indexes[key] = trend;
     baskets[key] = Array.from(contexts?.[key]?.indexDays || [], ([date, day]) => ({
       date, weights: day.weights,
       snapshot: day.snapshot?.members.map(m => m.symbol),
@@ -2768,10 +2775,21 @@ function indexTrendSnapshotPayload() {
   return {
     version: 3,
     updatedAt: new Date().toISOString(),
-    indexes: Object.fromEntries(indexTrendCache.entries()),
-    sessions: Object.fromEntries(indexSessionSeriesCache.entries()),
+    indexes,
+    sessions: Object.fromEntries(cleanSnapshotSessions(indexSessionSeriesCache)),
     baskets
   };
+}
+
+function* cleanSnapshotSessions(entries) {
+  for (const [key, value] of entries) {
+    if (!Array.isArray(value?.rows) || value.rows.length < 2) continue;
+    const [indexKey, ...suffix] = key.split(':');
+    const rows = cleanSessionMinutes(indexKey, suffix.at(-2), mergeIndexSeries([value.rows], null));
+    if (rows.length >= 2) yield [key, {
+      rows, updatedAt: Number(value.updatedAt) || Date.parse(value.updatedAt || '') || Date.now()
+    }];
+  }
 }
 
 function restoreDailyBaskets(baskets) {
@@ -2806,19 +2824,11 @@ function loadIndexTrendSnapshots() {
     );
     savedBaskets = parsed?.baskets;
     for (const [indexKey, value] of Object.entries(parsed?.indexes || {})) {
-      if (Array.isArray(value?.rows) && value.rows.length) {
-        indexTrendCache.set(indexKey, {
-          ...value,
-          stale: true
-        });
-      }
+      const clean = cleanIndexTrend(indexKey, value);
+      if (clean) indexTrendCache.set(indexKey, { ...clean, stale: true });
     }
-    for (const [key, value] of Object.entries(parsed?.sessions || {})) {
-      if (!Array.isArray(value?.rows) || value.rows.length < 2) continue;
-      indexSessionSeriesCache.set(key, {
-        rows: value.rows,
-        updatedAt: Date.parse(value.updatedAt || '') || Date.now()
-      });
+    for (const [key, value] of cleanSnapshotSessions(Object.entries(parsed?.sessions || {}))) {
+      indexSessionSeriesCache.set(key, value);
     }
   } catch (err) {
     console.error('读取指数分时缓存失败。', err.message);
@@ -2879,9 +2889,9 @@ function loadIndexPreviousCloseCache() {
     const parsed = JSON.parse(fs.readFileSync(INDEX_PRECLOSE_FILE, 'utf8'));
     for (const [indexKey, value] of Object.entries(parsed || {})) {
       const price = Number(value?.price);
-      if (Number.isFinite(price) && price > 0) {
+      if (positivePrice(price) && !String(value.source).includes('东方财富')) {
         indexPreviousCloseCache.set(indexKey, {
-          price,
+          price, date: value.date,
           source: value.source || '历史昨收缓存',
           updatedAt: value.updatedAt || null
         });
@@ -2892,7 +2902,7 @@ function loadIndexPreviousCloseCache() {
   }
 }
 
-function rememberIndexPreviousClose(indexKey, value, source) {
+function rememberIndexPreviousClose(indexKey, value, source, date = previousIndexDate(latestRegularDate())) {
   const price = Number(value);
   if (!Number.isFinite(price) || price <= 0) return;
   const existing = indexPreviousCloseCache.get(indexKey);
@@ -2905,7 +2915,7 @@ function rememberIndexPreviousClose(indexKey, value, source) {
     return;
   }
   indexPreviousCloseCache.set(indexKey, {
-    price,
+    price, date,
     source,
     updatedAt: new Date().toISOString()
   });
@@ -2929,7 +2939,8 @@ function calibratePreviousCloseFromTrend(indexKey) {
   const targetDate = mostRecentCompletedTradingDate();
   if (!targetDate) return false;
   const last = rows[rows.length - 1];
-  if (etDateString(last.ts) !== targetDate) return false;
+  if (trend.source === '东方财富指数行情' || etDateString(last.ts) !== targetDate ||
+      last.ts < periodSessionEndTs(targetDate, 'regular') - 60000) return false;
   const current = indexPreviousCloseCache.get(indexKey);
   if (
     Number.isFinite(current?.price) &&
@@ -2937,7 +2948,7 @@ function calibratePreviousCloseFromTrend(indexKey) {
   ) {
     return false;
   }
-  rememberIndexPreviousClose(indexKey, last.close, '最近交易日收盘校准');
+  rememberIndexPreviousClose(indexKey, last.close, '最近交易日收盘校准', targetDate);
   return true;
 }
 
@@ -3318,19 +3329,142 @@ function fetchFutuWebIndexTrend(indexKey) {
   });
 }
 
-function adoptIndexTrend(indexKey, incoming) {
-  const previous = indexTrendCache.get(indexKey);
-  const cutoff = Date.now() - 8 * 86400000;
-  const mergedRows = mergeIndexSeries([previous?.rows, incoming?.rows], null).filter(
-    (row) => Number.isFinite(row.ts) && row.ts >= cutoff
-  );
-  const next = {
-    ...incoming,
-    rows: mergedRows.length ? mergedRows : incoming?.rows || [],
-    timestamp: Date.now()
+function latestRegularDate(now = Date.now()) {
+  return indexSessionIsLive('regular', now) ? etDateString(now) : mostRecentCompletedTradingDate(now);
+}
+
+function outsidePriceBand(price, reference, limit) {
+  return reference > 0 && Math.abs(price / reference - 1) > limit;
+}
+
+function indexPriceReferences(indexKey, date) {
+  const daily = dailyIndexCache.get(indexKey)?.closes || {};
+  const prior = previousIndexDate(date);
+  const cache = indexPreviousCloseCache.get(indexKey);
+  const trend = indexTrendCache.get(indexKey);
+  const last = trend?.source === '东方财富指数行情' ? null : trend?.rows?.at(-1);
+  const sameDay = last && etDateString(last.ts) === date;
+  return {
+    previous: daily[prior] || (cache?.date === prior && cache.price) ||
+      (sameDay && (trend.previousRegularClose || trend.preClose)) || null,
+    close: daily[date] || (cache?.date === date && cache.price) || null,
+    latest: sameDay ? last : null
   };
+}
+
+// Rows are sorted and from one ET regular session. Start with the longest
+// continuous run, so a bad first minute cannot make every later price look bad.
+function cleanRegularMinutes(indexKey, rows, previous, close, estimated = false) {
+  const dayLimit = indexKey === 'ndx' ? 0.08 : 0.14;
+  const minuteLimit = estimated ? dayLimit : indexKey === 'ndx' ? 0.035 : 0.055;
+  const candidates = rows.filter(row => positivePrice(row.close));
+  if (!candidates.length) return [];
+  const anchor = previous || close || candidates.at(-1).close;
+  const jump = (a, b) => outsidePriceBand(a.close, b.close,
+    Math.abs(a.ts - b.ts) <= 5 * 60000 ? minuteLimit : dayLimit);
+  let start = 0;
+  let best = 0;
+  let length = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    if (i && jump(candidates[i], candidates[i - 1])) start = i;
+    const size = i - start + 1;
+    if (size > length || (size === length &&
+        Math.abs(candidates[start].close - anchor) < Math.abs(candidates[best].close - anchor))) {
+      best = start;
+      length = size;
+    }
+  }
+  const kept = [];
+  let neighbor = candidates[best];
+  for (let i = best - 1; i >= 0; i--) {
+    if (jump(candidates[i], neighbor)) continue;
+    neighbor = candidates[i];
+    kept.push(neighbor);
+  }
+  kept.reverse();
+  neighbor = candidates[best];
+  for (let i = best; i < candidates.length; i++) {
+    if (jump(candidates[i], neighbor)) continue;
+    neighbor = candidates[i];
+    kept.push(neighbor);
+  }
+  // Check the level after continuity. A stale previous close must not select
+  // a lone bad opening minute over an entire coherent session.
+  const anchors = [previous, close].filter(positivePrice);
+  const valid = kept.filter(row => !anchors.length ||
+    anchors.some(price => !outsidePriceBand(row.close, price, dayLimit)));
+  for (const row of valid) {
+    for (const field of ['open', 'high', 'low']) {
+      if (!positivePrice(row[field]) || outsidePriceBand(row[field], row.close, minuteLimit)) {
+        row[field] = row.close;
+      }
+    }
+  }
+  return valid;
+}
+
+function cleanIndexTrend(indexKey, trend, { fresh = false, days = 8 } = {}) {
+  if (!INDEX_MARKET_SECIDS[indexKey] || !Array.isArray(trend?.rows)) return null;
+  const now = Date.now();
+  const rows = mergeIndexSeries([trend.rows], { start: now - days * 86400000, end: now });
+  if (!rows.length) return null;
+  const date = etDateString(rows.at(-1).ts);
+  const eastmoney = trend.source === '东方财富指数行情';
+  if (fresh && date !== latestRegularDate(now)) return null;
+  const refs = indexPriceReferences(indexKey, date);
+  const reported = positivePrice(trend.previousRegularClose) || positivePrice(trend.preClose);
+  const daily = dailyIndexCache.get(indexKey)?.closes || {};
+  const previous = daily[previousIndexDate(date)] || reported || refs.previous;
+  if (fresh && reported && outsidePriceBand(reported, daily[previousIndexDate(date)], 0.02)) return null;
+  if (eastmoney) {
+    // A stale feed may agree perfectly with its own stale previous close.
+    if (!reported || !(refs.previous || refs.close || refs.latest) ||
+        outsidePriceBand(reported, refs.previous, 0.015)) return null;
+  }
+  const groups = new Map();
+  let bounds;
+  for (const row of rows) {
+    if (!bounds || row.ts > bounds.end) {
+      const parts = getEtParts(new Date(row.ts));
+      if (!isUsMarketTradingDay(parts)) continue;
+      bounds = { ...sessionBounds('regular', row.ts), date: formatDateParts(parts) };
+    }
+    if (row.ts < bounds.start || row.ts > bounds.end) continue;
+    if (!groups.has(bounds.date)) groups.set(bounds.date, []);
+    groups.get(bounds.date).push(row);
+  }
+  const cleaned = [];
+  for (const [key, group] of groups) {
+    const base = key === date ? previous : daily[previousIndexDate(key)];
+    const end = daily[key];
+    if (eastmoney && key !== date && !end && !base) continue;
+    const minutes = cleanRegularMinutes(indexKey, group, base, end);
+    const last = minutes.at(-1);
+    if (!last) continue;
+    const expected = Math.min(now, periodSessionEndTs(key, 'regular'));
+    if (fresh && key === date && expected - last.ts > 20 * 60000) return null;
+    if (eastmoney) {
+      const reference = key === date ? refs.close : end;
+      if (outsidePriceBand(last.close, reference, 0.02)) continue;
+      if (key === date && outsidePriceBand(last.close, refs.latest?.close, 0.035)) continue;
+    }
+    cleaned.push(...minutes);
+  }
+  if (!cleaned.length || etDateString(cleaned.at(-1).ts) !== date) return null;
+  return { ...trend, preClose: previous, previousRegularClose: previous, rows: cleaned };
+}
+
+function adoptIndexTrend(indexKey, incoming) {
+  const valid = cleanIndexTrend(indexKey, incoming, { fresh: true });
+  if (!valid) throw new Error('指数分时日期或价位异常');
+  const previous = indexTrendCache.get(indexKey);
+  const fallback = valid.source === '东方财富指数行情';
+  // An inferior source may fill a gap but never replace a trusted minute.
+  const series = fallback ? [valid.rows, previous?.rows] : [previous?.rows, valid.rows];
+  const next = cleanIndexTrend(indexKey, { ...valid, rows: series.flat(), timestamp: Date.now() });
+  if (!next) throw new Error('指数合并后无有效分时');
   indexTrendCache.set(indexKey, next);
-  persistIndexTrendSnapshots();
+  if (process.env.SOX_SKIP_LISTEN !== '1') persistIndexTrendSnapshots();
   return next;
 }
 
@@ -3338,7 +3472,8 @@ async function fetchIndexTrend(indexKey) {
   const secid = INDEX_MARKET_SECIDS[indexKey];
   if (!secid) throw new Error('不支持的指数');
   const cached = indexTrendCache.get(indexKey);
-  if (cached && Date.now() - cached.timestamp < 5000) return cached;
+  if (cached?.rows?.length && Date.now() - cached.timestamp < 5000 &&
+      etDateString(cached.rows.at(-1).ts) === latestRegularDate()) return cached;
   if ((indexGiwFailureUntil.get(indexKey) || 0) <= Date.now()) {
     try {
       const giw = adoptIndexTrend(indexKey, await fetchNasdaqGiWIntraday(indexKey));
@@ -3388,82 +3523,18 @@ async function fetchIndexTrend(indexKey) {
     }
     throw new Error('指数主源暂时不可用');
   }
-  const url =
-    `https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=${encodeURIComponent(
-      secid
-    )}&ut=fa5fd1943c7b386f172d6893dbfba10b&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13` +
-    '&fields2=f51,f52,f53,f54,f55,f56,f57,f58&ndays=2&iscr=0&iscca=0';
-  let payload = null;
-  let lastError = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const response = await fetch(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0',
-          Referer: 'https://quote.eastmoney.com/'
-        },
-        signal: AbortSignal.timeout(6000)
-      });
-      if (!response.ok) throw new Error(`指数接口 HTTP ${response.status}`);
-      payload = await response.json();
-      break;
-    } catch (err) {
-      lastError = err;
-      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-  }
-  if (!payload) {
+  try {
+    const trend = adoptIndexTrend(indexKey, await fetchEastmoneyTrend(indexKey, 2));
+    indexTrendFailureUntil.delete(indexKey);
+    return trend;
+  } catch (err) {
     indexTrendFailureUntil.set(indexKey, Date.now() + 30000);
-    if (cached?.rows?.length) {
-      console.error(
-        `${indexKey.toUpperCase()} 指数分时刷新失败，沿用上一份缓存。`,
-        lastError?.message || '未知错误'
-      );
-      return {
-        ...cached,
-        stale: true,
-        refreshError: lastError?.message || '指数分时刷新失败'
-      };
-    }
-    throw lastError || new Error('指数接口请求失败');
+    if (cached?.rows?.length) return { ...cached, stale: true, refreshError: err.message };
+    throw err;
   }
-  const data = payload?.data;
-  if (!data || !Array.isArray(data.trends)) throw new Error('指数接口没有分时数据');
-  const rows = data.trends
-    .map((line) => {
-      const fields = String(line).split(',');
-      const time = eastmoneyUsTimeToEt(fields[0]);
-      return {
-        time,
-        ts: parseEtTimestamp(time),
-        open: num(fields[1]),
-        close: num(fields[2]),
-        high: num(fields[3]),
-        low: num(fields[4]),
-        volume: num(fields[5])
-      };
-    })
-    .filter((row) => Number.isFinite(row.close));
-  const result = {
-    timestamp: Date.now(),
-    name: data.name || indexKey.toUpperCase(),
-    preClose: num(data.preClose),
-    previousRegularClose: num(data.preClose),
-    source: '东方财富指数行情',
-    rows
-  };
-  rememberIndexPreviousClose(
-    indexKey,
-    result.previousRegularClose,
-    '东方财富指数分时'
-  );
-  const adopted = adoptIndexTrend(indexKey, result);
-  calibratePreviousCloseFromTrend(indexKey);
-  indexTrendFailureUntil.delete(indexKey);
-  return adopted;
 }
 
-async function fetchIndexTrendWindow(indexKey, days) {
+async function fetchEastmoneyTrend(indexKey, days) {
   const secid = INDEX_MARKET_SECIDS[indexKey];
   if (!secid) throw new Error('不支持的指数');
   const url =
@@ -3476,12 +3547,13 @@ async function fetchIndexTrendWindow(indexKey, days) {
       'User-Agent': 'Mozilla/5.0',
       Referer: 'https://quote.eastmoney.com/'
     },
-    signal: AbortSignal.timeout(10000)
+    signal: AbortSignal.timeout(3000)
   });
   if (!response.ok) throw new Error(`多日指数接口 HTTP ${response.status}`);
   const payload = await response.json();
   const data = payload?.data;
   if (!data || !Array.isArray(data.trends)) throw new Error('多日指数接口没有数据');
+  if (data.code && data.code !== secid.split('.')[1]) throw new Error('指数代码不匹配');
   const rows = data.trends
     .map((line) => {
       const fields = String(line).split(',');
@@ -3506,19 +3578,49 @@ async function fetchIndexTrendWindow(indexKey, days) {
   };
 }
 
+async function fetchIndexTrendWindow(indexKey, days) {
+  const result = cleanIndexTrend(indexKey, await fetchEastmoneyTrend(indexKey, days),
+    { fresh: true, days: 21 });
+  if (!result) throw new Error('备用指数分时日期或价位异常');
+  return result;
+}
+
+function validIndexQuote(indexKey, quote) {
+  const now = Date.now();
+  if (!positivePrice(quote?.price) || !positivePrice(quote.prevClose) ||
+      !positivePrice(quote.ts) || quote.ts > now) return false;
+  const date = latestRegularDate(now);
+  const expected = Math.min(now, periodSessionEndTs(date, 'regular'));
+  if (etDateString(quote.ts) !== date || Math.abs(expected - quote.ts) > 20 * 60000) return false;
+  const refs = indexPriceReferences(indexKey, date);
+  if (quote.source === '东方财富指数快照' && !refs.previous && !refs.close && !refs.latest) return false;
+  const limit = indexKey === 'ndx' ? 0.08 : 0.14;
+  return !outsidePriceBand(quote.prevClose, refs.previous, 0.015) &&
+    !outsidePriceBand(quote.price, refs.close, 0.02) &&
+    !outsidePriceBand(quote.price, refs.latest?.close, 0.035) &&
+    (quote.amplitude == null || (quote.amplitude >= 0 && quote.amplitude <= 200 * limit)) &&
+    [quote.price, quote.openPrice, quote.highPrice, quote.lowPrice, quote.averagePrice]
+      .every(p => p == null || (p > 0 && !outsidePriceBand(p, quote.prevClose, limit)));
+}
+
+function cachedIndexQuote(indexKey) {
+  const cached = indexQuoteCache.get(indexKey);
+  return validIndexQuote(indexKey, cached) ? cached : null;
+}
+
 async function fetchEastmoneyIndexQuote(indexKey) {
   const secid = INDEX_MARKET_SECIDS[indexKey];
   if (!secid) throw new Error('不支持的指数');
   const response = await fetch(
     `https://push2.eastmoney.com/api/qt/stock/get?secid=${encodeURIComponent(
       secid
-    )}&fields=f43,f44,f45,f46,f57,f58,f60,f71,f169,f170,f171`,
+    )}&fields=f43,f44,f45,f46,f57,f58,f60,f71,f86,f169,f170,f171`,
     {
       headers: {
         Referer: 'https://quote.eastmoney.com/',
         'User-Agent': 'Mozilla/5.0'
       },
-      signal: AbortSignal.timeout(6000)
+      signal: AbortSignal.timeout(3000)
     }
   );
   if (!response.ok) throw new Error(`指数快照 HTTP ${response.status}`);
@@ -3539,6 +3641,7 @@ async function fetchEastmoneyIndexQuote(indexKey) {
   const result = {
     price,
     prevClose,
+    ts: num(data.f86) * 1000,
     openPrice,
     highPrice,
     lowPrice,
@@ -3548,7 +3651,9 @@ async function fetchEastmoneyIndexQuote(indexKey) {
     changeValue,
     source: '东方财富指数快照'
   };
-  rememberIndexPreviousClose(indexKey, prevClose, result.source);
+  if ((data.f57 && data.f57 !== secid.split('.')[1]) || !validIndexQuote(indexKey, result)) {
+    throw new Error('东方财富指数快照日期或价位异常');
+  }
   indexQuoteCache.set(indexKey, { ...result, timestamp: Date.now() });
   return result;
 }
@@ -3561,7 +3666,7 @@ async function fetchSinaIndexQuote(indexKey) {
       Referer: 'https://finance.sina.com.cn',
       'User-Agent': 'Mozilla/5.0'
     },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    signal: AbortSignal.timeout(3000)
   });
   if (!response.ok) throw new Error(`指数基准 HTTP ${response.status}`);
   const buffer = await response.arrayBuffer();
@@ -3582,8 +3687,10 @@ async function fetchSinaIndexQuote(indexKey) {
     prevClose,
     changePct,
     changeValue,
+    ts: parseEtTimestamp(fields[3]),
     source: '新浪指数快照'
   };
+  if (!validIndexQuote(indexKey, result)) throw new Error('新浪指数快照日期或价位异常');
   indexQuoteCache.set(indexKey, { ...result, timestamp: Date.now() });
   return result;
 }
@@ -3597,7 +3704,7 @@ async function fetchIndexQuoteFallback(indexKey) {
       errors.push(err.message);
     }
   }
-  const cached = indexQuoteCache.get(indexKey);
+  const cached = cachedIndexQuote(indexKey);
   if (cached) {
     console.error(`${indexKey.toUpperCase()} 指数快照刷新失败，沿用上一份缓存。`, errors.join('；'));
     return { ...cached, stale: true };
@@ -4213,9 +4320,9 @@ function mergeIndexSeries(seriesList, bounds) {
   const byMinute = new Map();
   for (const rows of seriesList) {
     for (const row of rows || []) {
-      if (!Number.isFinite(row.close)) continue;
+      if (!Number.isFinite(row?.close)) continue;
       const ts = Number.isFinite(row.ts) ? row.ts : parseEtTimestamp(row.time);
-      if (!Number.isFinite(ts)) continue;
+      if (!Number.isFinite(ts) || Math.abs(ts) > 8.64e15) continue;
       if (bounds && (ts < bounds.start || ts > bounds.end)) continue;
       const minuteKey = Math.floor(ts / 60000);
       byMinute.set(minuteKey, {
@@ -4246,16 +4353,32 @@ function sessionSeriesCacheKey(indexKey, period, bounds) {
   return `${indexKey}:${version}${period}:${bounds?.start || 0}`;
 }
 
+function cleanSessionMinutes(indexKey, period, rows) {
+  if (!INDEX_MARKET_SECIDS[indexKey] || !rows.length ||
+      (period !== 'regular' && period !== 'full')) return rows;
+  const date = etDateString(rows.at(-1).ts);
+  const open = periodSessionEndTs(date, 'pre');
+  const end = periodSessionEndTs(date, 'regular');
+  const refs = indexPriceReferences(indexKey, date);
+  const regular = rows.filter(row => row.ts >= open && row.ts <= end);
+  return [
+    ...rows.filter(row => row.ts < open),
+    ...cleanRegularMinutes(indexKey, regular, refs.previous || regular[0]?.sessionBase, refs.close),
+    ...rows.filter(row => row.ts > end)
+  ];
+}
+
 function readSessionSeries(indexKey, period, bounds) {
   if (!bounds || !Number.isFinite(bounds.start)) return [];
   const cached = indexSessionSeriesCache.get(sessionSeriesCacheKey(indexKey, period, bounds));
   if (!cached?.rows?.length) return [];
-  return mergeIndexSeries([cached.rows], bounds);
+  return cleanSessionMinutes(indexKey, period, mergeIndexSeries([cached.rows], bounds));
 }
 
 function rememberSessionSeries(indexKey, period, bounds, rows) {
   if (!bounds || !Number.isFinite(bounds.start)) return rows || [];
-  const merged = mergeIndexSeries([readSessionSeries(indexKey, period, bounds), rows], bounds);
+  const merged = cleanSessionMinutes(indexKey, period,
+    mergeIndexSeries([readSessionSeries(indexKey, period, bounds), rows], bounds));
   if (merged.length < 2) return merged;
   indexSessionSeriesCache.set(sessionSeriesCacheKey(indexKey, period, bounds), {
     rows: merged,
@@ -5604,57 +5727,38 @@ function buildAiIndexPayload(period) {
   };
 }
 
-const dailyIndexCache = new Map();
-
-async function officialIndexCloses(indexKey) {
-  const today = mostRecentCompletedTradingDate();
-  const cached = dailyIndexCache.get(indexKey);
-  if (cached?.day === today && Date.now() < cached.expires) return cached.task;
-  const entry = { day: today, expires: Infinity, closes: cached?.closes };
-  dailyIndexCache.set(indexKey, entry);
-  entry.task = (async () => {
-    const closes = { ...cached?.closes };
-    const symbol = indexKey.toUpperCase();
-    try {
-      const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5E' + symbol +
-        '?range=3mo&interval=1d';
-      const response = await fetch(url, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        signal: AbortSignal.timeout(5000)
-      });
-      const chart = (await response.json()).chart.result[0];
-      const prices = chart.indicators.quote[0].close;
-      chart.timestamp.forEach((seconds, i) => {
-        const date = etDateString(seconds * 1000);
-        if (date <= today && prices[i] > 0) closes[date] = prices[i];
-      });
-    } catch {
-      // Nasdaq and the local regular-session trend can also supply closes.
-    }
-    if (!closes[today]) {
-      try {
-        const url = 'https://api.nasdaq.com/api/quote/' + symbol +
-          '/historical?assetclass=index&limit=40';
-        const response = await fetch(url, {
-          headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-          signal: AbortSignal.timeout(5000)
-        });
-        for (const row of (await response.json()).data.tradesTable.rows) {
-          const [month, day, year] = row.date.split('/');
-          const date = [year, month, day].join('-');
-          const price = marketNumber(row.close ?? row.closeLast);
-          if (date <= today && price > 0) closes[date] = price;
-        }
-      } catch {
-        // Missing dates use the basket return, never a fabricated official close.
+let completedIndexDates = [];
+const { cache: dailyIndexCache, load: loadDailyCloses, get: officialIndexCloses } =
+  createDailyCloses({
+    file: INDEX_DAILY_CLOSE_FILE,
+    etDateString,
+    recentDates() {
+      const latest = mostRecentCompletedTradingDate();
+      if (completedIndexDates[0] !== latest) {
+        const dates = [latest];
+        while (dates.length < 60) dates.push(previousIndexDate(dates.at(-1)));
+        completedIndexDates = dates;
+      }
+      return completedIndexDates;
+    },
+    async openD(symbol, start, end) {
+      if (!(await isOpenDListening())) return [];
+      const response = await futuHistoryPool.request('index_daily', { symbol, start, end }, 3000);
+      return response?.ok && Array.isArray(response.rows) ? response.rows : [];
+    },
+    onChange(indexKey) {
+      const cached = indexTrendCache.get(indexKey);
+      if (cached) {
+        const trend = cleanIndexTrend(indexKey, cached);
+        if (trend) indexTrendCache.set(indexKey, trend);
+        else indexTrendCache.delete(indexKey);
+      }
+      // Curves built during an outage must not outlive newly available anchors.
+      for (const key of multiDayPayloadCache.keys()) {
+        if (key.startsWith(indexKey + ':')) multiDayPayloadCache.delete(key);
       }
     }
-    entry.closes = closes;
-    entry.expires = Date.now() + (closes[today] ? 1800000 : 60000);
-    return closes;
-  })();
-  return entry.task;
-}
+  });
 
 function previousIndexDate(date) {
   return etDateString(previousTradingDayReference(parseEtTimestamp(date + ' 12:00:00')));
@@ -5799,6 +5903,7 @@ function snapshotIndexHistory(indexKey, date) {
 
 function trendCloses(indexKey, trend = indexTrendCache.get(indexKey)) {
   const closes = {};
+  if (trend?.source === '东方财富指数行情') return closes;
   const last = trend?.rows?.at(-1);
   if (last?.ts && last.close > 0) {
     const date = etDateString(last.ts);
@@ -5808,6 +5913,15 @@ function trendCloses(indexKey, trend = indexTrendCache.get(indexKey)) {
     if (previous > 0) closes[previousIndexDate(date)] = previous;
   }
   return closes;
+}
+
+function alignRegularClose(indexKey, date, row) {
+  const close = dailyIndexCache.get(indexKey)?.closes?.[date];
+  if (!row || !close) return;
+  const end = periodSessionEndTs(date, 'regular');
+  if (row.ts >= end - 60000 && row.ts <= end && Date.now() >= end) {
+    Object.assign(row, { close, open: close, low: close, high: close, regularClosePoint: true });
+  }
 }
 
 async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
@@ -5827,10 +5941,10 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
     const daily = await officialIndexCloses(indexKey);
     const closes = { ...trendCloses(indexKey), ...daily };
     const latest = mostRecentCompletedTradingDate();
-    const cachedBase = num(indexPreviousCloseCache.get(indexKey)?.price);
-    if (!closes[latest] && cachedBase > 0) {
-      const date = previousIndexDate(latest);
-      if (!closes[date]) closes[date] = cachedBase;
+    const cached = indexPreviousCloseCache.get(indexKey);
+    if (cached?.price > 0) {
+      const date = cached.date || previousIndexDate(latest);
+      closes[date] ??= cached.price;
     }
     const stats = {};
     const historyRows = calibratedIndexRows(indexKey, history, period, days, closes, null, stats);
@@ -5885,6 +5999,12 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
   const windowData = await fetchIndexTrendWindow(indexKey, days);
   const selected = selectMultiDayRows(windowData.rows, period, days, 'US');
   const rows = selected.rows;
+  if (period === 'regular' || period === 'full') {
+    for (const date of selected.dates) {
+      const last = rows.findLast(row => row.dayKey === date);
+      alignRegularClose(indexKey, date, last);
+    }
+  }
   if (!rows.length) {
     return {
       ok: true,
@@ -6080,6 +6200,7 @@ async function getCanonicalMultiDayPayload(indexKey, period) {
     cached?.payload?.rows?.length &&
     !(cached.timestamp < bounds.end && bounds.end <= Date.now()) &&
     !cached.payload.partial &&
+    !(dailyIndexCache.get(indexKey)?.expires <= Date.now()) &&
     Date.now() - cached.timestamp < (period === 'overnight' ? 60000 : 30 * 60 * 1000) &&
     (period !== 'overnight' || !overnightWindowOpen(Date.now()) ||
       cached.payload.rows.at(-1).ts >= sessionBounds('overnight', Date.now()).start)
@@ -6209,7 +6330,8 @@ function scheduleMultiDayUpgrade(indexKey, period, days, cacheKey) {
 async function getHistoricalIndexFallbackPayload(indexKey, period, days = 1) {
   const cacheKey = multiDayPayloadCacheKey(indexKey, period, days);
   const cached = multiDayPayloadCache.get(cacheKey);
-  if (cached && Date.now() - cached.timestamp < 30 * 60 * 1000) {
+  if (cached && Date.now() - cached.timestamp < 30 * 60 * 1000 &&
+      !(dailyIndexCache.get(indexKey)?.expires <= Date.now())) {
     return cached.payload;
   }
   const payload = await buildMultiDayIndexPayload(indexKey, period, days);
@@ -6868,10 +6990,13 @@ async function repairIndexSeries(indexKey, period) {
 }
 
 function clearIndexCaches(indexKey) {
-  dailyIndexCache.delete(indexKey);
+  // Force a refresh without discarding persisted daily prices during an outage.
+  const daily = dailyIndexCache.get(indexKey);
+  if (daily) daily.expires = 0;
   indexTrendCache.delete(indexKey);
   indexTrendFailureUntil.delete(indexKey);
   indexGiwFailureUntil.delete(indexKey);
+  indexFutuWebFailureUntil.delete(indexKey);
   indexQuoteCache.delete(indexKey);
   // 昨收只在启动时从磁盘读一次。删掉内存里的值之后，报价失败就会让多日线空掉。
   for (const key of [...indexMinuteHydrationAttempts.keys()]) {
@@ -7369,14 +7494,14 @@ const server = http.createServer(async (req, res) => {
       ? await getCanonicalMultiDayPayload(indexKey, period).catch(() => null)
       : null;
     const replayRows = canonical?.rows?.filter(row => row.dayKey === replayDate) || [];
-    if (INDEX_MARKET_SECIDS[indexKey] && period !== 'regular' && !canonical) {
+    if (INDEX_MARKET_SECIDS[indexKey] && !canonical && (!fastMode || period !== 'regular')) {
       officialIndexCloses(indexKey).catch(() => {});
     }
     const yearRangePromise = fastMode
       ? Promise.resolve(cachedYearRange)
       : fetchIndexYearRange(indexKey).catch(() => null);
     const quotePromise = fastMode
-      ? Promise.resolve(indexQuoteCache.get(indexKey) || null)
+      ? Promise.resolve(cachedIndexQuote(indexKey))
       : fetchEastmoneyIndexQuote(indexKey).catch(() => null);
     try {
       const currentSession = getSession(requestEt);
@@ -7419,7 +7544,7 @@ const server = http.createServer(async (req, res) => {
             timestamp <= expectedBounds.end
           );
         });
-        if (!hasCurrentRows || trendRows.length < 2) {
+        if (!hasCurrentRows || (period !== 'regular' && trendRows.length < 2)) {
           trend = null;
           trendError =
             trendError ||
@@ -7436,14 +7561,16 @@ const server = http.createServer(async (req, res) => {
           trend = null;
         }
       }
-      overviewQuote = await quotePromise;
+      const quoteResult = await quotePromise;
+      overviewQuote = validIndexQuote(indexKey, quoteResult) ? quoteResult : null;
       baseline = overviewQuote;
       if (!fastMode && !trend && !baseline && !replayRows.length) {
         try {
           baseline = await fetchIndexQuoteFallback(indexKey);
         } catch (err) {
           loadIndexPreviousCloseCache();
-          if (!Number.isFinite(indexPreviousCloseCache.get(indexKey)?.price)) {
+          if (!Number.isFinite(indexPreviousCloseCache.get(indexKey)?.price) &&
+              !dailyIndexCache.get(indexKey)?.closes?.[previousIndexDate(replayDate)]) {
             throw new Error(
               `指数分时暂不可用：${trendError?.message || '主数据源失败'}；${err.message}`
             );
@@ -7455,28 +7582,12 @@ const server = http.createServer(async (req, res) => {
       }
       loadIndexPreviousCloseCache();
       const cachedPrevious = indexPreviousCloseCache.get(indexKey);
-      const trendIsOfficial =
-        trendMeta?.source === 'Nasdaq 官方指数分时' ||
-        trend?.source === 'Nasdaq 官方指数分时';
-      const historicalPreviousClose = viewingHistorical
-        ? trendMeta?.previousRegularClose ??
-          trend?.previousRegularClose ??
-          trendMeta?.preClose ??
-          trend?.preClose
-        : null;
-      let preClose =
-        historicalPreviousClose ??
-        (trendIsOfficial
-          ? trendMeta?.previousRegularClose ??
-            trend?.previousRegularClose ??
-            trendMeta?.preClose ??
-            trend?.preClose
-          : null) ??
-        cachedPrevious?.price ??
-        trendMeta?.previousRegularClose ??
-        trend?.previousRegularClose ??
-        trendMeta?.preClose ??
-        trend?.preClose ??
+      const priorDate = previousIndexDate(replayDate);
+      const sameDayTrend = trendMeta?.rows?.length && etDateString(trendMeta.rows.at(-1).ts) === replayDate;
+      const trendBase = sameDayTrend ? trendMeta.previousRegularClose ?? trendMeta.preClose : null;
+      let preClose = dailyIndexCache.get(indexKey)?.closes?.[priorDate] ??
+        trendBase ?? trendCloses(indexKey, trendMeta)[priorDate] ??
+        (cachedPrevious?.date && cachedPrevious.date !== priorDate ? null : cachedPrevious?.price) ??
         baseline?.prevClose;
       const yearRange =
         cachedYearRange ||
@@ -7594,7 +7705,7 @@ const server = http.createServer(async (req, res) => {
       const minutePath = { preserveMinutePath: true, trend: trendMeta, stats };
       if (period === 'regular') {
         const regular = mergeIndexSeries([regularSourceRows], bounds);
-        if (regular.length >= 2) {
+        if (regular.length) {
           rows = regular;
           source = historicalRegularFallback?.source || trend?.source || '指数分时';
           estimatedMode = Boolean(historicalRegularFallback?.estimated);
@@ -7644,6 +7755,13 @@ const server = http.createServer(async (req, res) => {
             );
           }
         }
+      }
+      if (period === 'regular' && INDEX_MARKET_SECIDS[indexKey]) {
+        const closes = dailyIndexCache.get(indexKey)?.closes;
+        preClose = closes?.[priorDate] ?? rows.at(-1)?.sessionBase ?? preClose;
+        rows = cleanRegularMinutes(indexKey, mergeIndexSeries([rows], bounds),
+          preClose, closes?.[replayDate], estimatedMode);
+        alignRegularClose(indexKey, replayDate, rows.at(-1));
       }
       const realPointCount = rows.filter(
         (row) => row && !row.syntheticBaseline && Number.isFinite(row.close)
@@ -7796,6 +7914,8 @@ const server = http.createServer(async (req, res) => {
 
 async function start() {
   ensureDirs();
+  loadDailyCloses();
+  loadIndexPreviousCloseCache();
   loadIndexTrendSnapshots();
   for (const key of ['sox', 'ndx']) calibratePreviousCloseFromTrend(key);
   await loadMinuteSnapshots();
@@ -7803,6 +7923,7 @@ async function start() {
   minutePersistTimestamp = 0;
   persistMinuteSnapshots();
   await Promise.all(INDEX_KEYS.map((key) => refreshData(key)));
+  for (const key of Object.keys(INDEX_MARKET_SECIDS)) officialIndexCloses(key).catch(console.error);
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`SOX / NDX 看板已启动：http://0.0.0.0:${PORT}`);
   });
@@ -7858,6 +7979,15 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     __server: server,
     indexWeightsForDate,
     indexTrendSnapshotPayload,
+    loadIndexTrendSnapshots,
+    persistIndexTrendSnapshotsSync,
+    adoptIndexTrend,
+    fetchIndexTrendWindow,
+    fetchEastmoneyIndexQuote,
+    loadDailyCloses,
+    __dailyCache: dailyIndexCache,
+    __trendCache: indexTrendCache,
+    __historyPool: futuHistoryPool,
     restoreDailyBaskets,
     readOfficialWeights,
     syncIndexConstituent,
