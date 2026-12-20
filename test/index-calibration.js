@@ -71,12 +71,10 @@ async function check(index, base) {
     assert.equal(stock.rows.at(-1).ts, et(friday + 'T19:59'));
   }
   const prices = dates.map((_, i) => base + i * 10);
-  global.fetch = async url => {
-    assert.ok(String(url).includes(index.toUpperCase()));
-    return { json: async () => ({ chart: { result: [{
-      timestamp: dates.map(d => et(d + 'T09:30') / 1000),
-      indicators: { quote: [{ close: prices }] }
-    }] } }) };
+  global.fetch = async (url, { body }) => {
+    assert.equal(url, 'https://indexes.nasdaqomx.com/Index/HistoryChartData');
+    assert.equal(new URLSearchParams(body).get('id'), index.toUpperCase());
+    return { ok: true, json: async () => dates.map((date, i) => ({ x: Date.parse(date), y: prices[i] })) };
   };
   const closes = await server.officialIndexCloses(index);
   assert.equal(closes[friday], prices.at(-1));

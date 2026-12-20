@@ -101,21 +101,31 @@ function testMerge() {
 
 async function testFallback() {
   server.__dailyCache.set('ndx', { closes: { '2026-12-17': 27300, [friday]: 27400 } });
-  const payload = { code: 'NDX', preClose: 27300, trends: [
+  const payload = { code: 'NDX100', preClose: 27300, trends: [
     '2026-12-18 22:30,24399.77,24399.77', '2026-12-18 22:31,27335,27335.27',
     '2026-12-19 04:59,27400,27400'
   ] };
-  global.fetch = async () => ({ ok: true, json: async () => ({ data: payload }) });
+  const urls = [];
+  global.fetch = async url => {
+    urls.push(new URL(url));
+    return { ok: true, json: async () => ({ data: payload }) };
+  };
   const window = await server.fetchIndexTrendWindow('ndx', 5);
   assert.deepEqual(prices(window.rows), [27335.27, 27400]);
+  payload.code = 'NDX';
+  await assert.rejects(server.fetchIndexTrendWindow('ndx', 5), /指数代码不匹配/);
+  payload.code = 'NDX100';
   payload.preClose = 24888.18;
   await assert.rejects(server.fetchIndexTrendWindow('ndx', 5));
-  Object.assign(payload, { f57: 'NDX', f43: 2439977, f60: 2488818, f86: et('16:00') / 1000 });
+  Object.assign(payload, { f57: 'NDX100', f43: 2439977, f60: 2488818, f86: et('16:00') / 1000 });
   await assert.rejects(server.fetchEastmoneyIndexQuote('ndx'));
   Object.assign(payload, { f43: 2740000, f60: 2730000, f86: et('16:00', '2026-12-17') / 1000 });
   await assert.rejects(server.fetchEastmoneyIndexQuote('ndx'));
   payload.f86 = et('16:00') / 1000;
   assert.equal((await server.fetchEastmoneyIndexQuote('ndx')).price, 27400);
+  payload.f57 = 'NDX';
+  await assert.rejects(server.fetchEastmoneyIndexQuote('ndx'));
+  assert.ok(urls.every(url => url.searchParams.get('secid') === '100.NDX100'));
   assert.equal(server.__previousCloseCache.has('ndx'), false);
 }
 

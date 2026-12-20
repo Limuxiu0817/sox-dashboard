@@ -3,24 +3,76 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const HTTP_TIMEOUT_MS = 2200;
+const WARN_INTERVAL_MS = 5 * 60000;
 // Ten complete sessions, their preceding close, and one extra for a still-open full day.
 const REQUIRED_DATES = 12;
 
-async function getJson(url) {
+async function requestDaily(url, { timeout = 2200, headers, ...options } = {}) {
   const response = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
+    ...options,
+    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json', ...headers },
+    signal: AbortSignal.timeout(timeout)
   });
   if (response.ok === false) throw new Error(`HTTP ${response.status}`);
-  return response.json();
+  return response;
+}
+
+async function giwDaily(symbol, dates) {
+  const response = await requestDaily('https://indexes.nasdaqomx.com/Index/HistoryChartData', {
+    method: 'POST',
+    timeout: 3500,
+    headers: {
+      Referer: 'https://indexes.nasdaqomx.com/Index/History/' + symbol,
+      'Content-Type': 'application/x-www-form-urlencoded'
+    },
+    body: new URLSearchParams({
+      id: symbol,
+      startDate: dates.at(-1) + 'T00:00:00.000',
+      endDate: dates[0] + 'T00:00:00.000'
+    }).toString()
+  });
+  const points = await response.json();
+  if (!Array.isArray(points)) throw new Error('历史数据格式异常');
+  // GIW labels the trading date at UTC midnight. Converting x to ET loses a day.
+  const midnight = new Map(dates.map(date => [Date.parse(date + 'T00:00:00Z'), date]));
+  return points.map(point => ({ date: midnight.get(point?.x), close: point?.y }));
+}
+
+async function eastmoneyDaily(secid) {
+  const response = await requestDaily('https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=' +
+    encodeURIComponent(secid) + '&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55&klt=101&fqt=0&end=20500101&lmt=30', {
+    timeout: 2500,
+    headers: { Referer: 'https://quote.eastmoney.com/' }
+  });
+  const { data } = await response.json();
+  if (!Array.isArray(data?.klines)) throw new Error('没有日 K 数据');
+  const [market, code] = secid.split('.');
+  if ((data.code != null && data.code !== code) ||
+      (data.market != null && String(data.market) !== market)) throw new Error('指数代码不匹配');
+  return data.klines.flatMap(line => {
+    if (typeof line !== 'string') return [];
+    const fields = line.split(',');
+    return fields.length >= 5 ? [{ date: fields[0], close: fields[2] }] : [];
+  });
+}
+
+async function sinaDaily(symbol) {
+  const response = await requestDaily(
+    'https://stock.finance.sina.com.cn/usstock/api/jsonp.php/var%20x=/US_MinKService.getDailyK?symbol=.' + symbol,
+    { headers: { Referer: 'https://finance.sina.com.cn' } }
+  );
+  const match = (await response.text()).match(/var\s+x\s*=\s*\(?\s*(\[[\s\S]*\])\s*\)?\s*;?\s*$/);
+  if (!match) throw new Error('日 K 返回格式异常');
+  return JSON.parse(match[1]).map(row => ({ date: row?.d ?? row?.date, close: row?.c ?? row?.close }));
 }
 
 async function yahooDaily(symbol, etDateString) {
-  const json = await getJson('https://query1.finance.yahoo.com/v8/finance/chart/%5E' +
+  const response = await requestDaily('https://query1.finance.yahoo.com/v8/finance/chart/%5E' +
     symbol + '?range=3mo&interval=1d');
-  const chart = json.chart.result[0];
-  if (chart.meta?.symbol && chart.meta.symbol !== '^' + symbol) return [];
+  const json = await response.json();
+  const chart = json.chart?.result?.[0];
+  if (!chart) throw new Error(json.chart?.error?.description || '没有日 K 数据');
+  if (chart.meta?.symbol && chart.meta.symbol !== '^' + symbol) throw new Error('指数代码不匹配');
   const prices = chart.indicators.quote[0].close;
   return chart.timestamp.flatMap((seconds, i) =>
     Number.isFinite(seconds) && seconds > 0 && seconds < 1e11
@@ -28,9 +80,11 @@ async function yahooDaily(symbol, etDateString) {
 }
 
 async function nasdaqDaily(symbol, start, end) {
-  const { data } = await getJson('https://api.nasdaq.com/api/quote/' + symbol +
+  const response = await requestDaily('https://api.nasdaq.com/api/quote/' + symbol +
     '/historical?assetclass=index&limit=100&fromdate=' + start + '&todate=' + end);
-  if (data.symbol && data.symbol !== symbol) return [];
+  const { data } = await response.json();
+  if (!Array.isArray(data?.tradesTable?.rows)) throw new Error('没有日 K 数据');
+  if (data.symbol && data.symbol !== symbol) throw new Error('指数代码不匹配');
   return data.tradesTable.rows.flatMap(row => {
     const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(row?.date);
     if (!match) return [];
@@ -71,8 +125,17 @@ function validatedCloses(index, dates, rows, known = {}) {
   return valid;
 }
 
-function createDailyCloses({ file, recentDates, etDateString, openD, onChange }) {
+function createDailyCloses({ file, recentDates, etDateString, secids, onChange }) {
   const cache = new Map();
+  const warnAfter = new Map();
+  function warn(symbol, source, reason) {
+    const key = symbol + ':' + source;
+    const now = Date.now();
+    if (now < (warnAfter.get(key) ?? 0)) return;
+    warnAfter.set(key, now + WARN_INTERVAL_MS);
+    console.warn(`[指数日收盘价] ${symbol} ${source} ${String(reason).replace(/\s+/g, ' ').slice(0, 140)}`);
+  }
+
   function load() {
     if (!file || !fs.existsSync(file)) return;
     try {
@@ -123,24 +186,36 @@ function createDailyCloses({ file, recentDates, etDateString, openD, onChange })
       return closes;
     }
     const symbol = index.toUpperCase();
-    const start = dates.at(-1);
     entry.task = (async () => {
       const providers = [
-        () => openD('.' + symbol, start, today),
-        () => yahooDaily(symbol, etDateString),
-        () => nasdaqDaily(symbol, start, today)
+        ['Nasdaq GIW', () => giwDaily(symbol, dates)],
+        ['东方财富', () => eastmoneyDaily(secids[index])],
+        ['新浪', () => sinaDaily(symbol)],
+        ['Yahoo', () => yahooDaily(symbol, etDateString)],
+        ['Nasdaq API', () => nasdaqDaily(symbol, dates.at(-1), today)]
       ];
-      for (const [priority, provider] of providers.entries()) {
+      let anyValid = false;
+      for (const [priority, [source, provider]] of providers.entries()) {
         try {
           const batch = validatedCloses(index, dates, await provider(), closes);
-          // OpenD may correct a preliminary close. Other feeds only fill gaps.
+          if (!Object.keys(batch).length) throw new Error('没有有效的已收盘交易日数据');
+          anyValid = true;
+          // GIW may correct a preliminary close. Other feeds only fill gaps.
           for (const [date, close] of Object.entries(batch)) {
             if (priority === 0 || !closes[date]) closes[date] = close;
           }
-        } catch {
-          // Keep verified closes across partial responses, timeouts and restarts.
+          // A stale HTTP 200 can contain weeks of history but omit the latest close.
+          const gap = required.find(date => !closes[date]);
+          if (gap) warn(symbol, source, `缺少 ${gap} 有效收盘价`);
+        } catch (err) {
+          warn(symbol, source, err?.cause?.code || err?.message || err);
         }
         if (complete()) break;
+      }
+      if (!complete()) {
+        const missing = required.filter(date => !closes[date]);
+        warn(symbol, '汇总', (anyValid ? '补齐失败' : '全部来源失败') +
+          `，缺 ${missing.length} 日，最近缺失 ${missing[0]}`);
       }
       if (cache.get(index) === entry) {
         entry.closes = closes;

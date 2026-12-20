@@ -535,7 +535,7 @@ const INDEX_DEFS = {
 const INDEX_KEYS = ['sox', 'ndx', 'top10', 'ai'];
 const INDEX_MARKET_SECIDS = {
   sox: '251.SOX',
-  ndx: '100.NDX'
+  ndx: '100.NDX100' // 东方财富的 NDX 是纳斯达克综合指数。
 };
 
 let contexts = null;
@@ -5731,6 +5731,7 @@ let completedIndexDates = [];
 const { cache: dailyIndexCache, load: loadDailyCloses, get: officialIndexCloses } =
   createDailyCloses({
     file: INDEX_DAILY_CLOSE_FILE,
+    secids: INDEX_MARKET_SECIDS,
     etDateString,
     recentDates() {
       const latest = mostRecentCompletedTradingDate();
@@ -5740,11 +5741,6 @@ const { cache: dailyIndexCache, load: loadDailyCloses, get: officialIndexCloses 
         completedIndexDates = dates;
       }
       return completedIndexDates;
-    },
-    async openD(symbol, start, end) {
-      if (!(await isOpenDListening())) return [];
-      const response = await futuHistoryPool.request('index_daily', { symbol, start, end }, 3000);
-      return response?.ok && Array.isArray(response.rows) ? response.rows : [];
     },
     onChange(indexKey) {
       const cached = indexTrendCache.get(indexKey);
@@ -7495,7 +7491,7 @@ const server = http.createServer(async (req, res) => {
       : null;
     const replayRows = canonical?.rows?.filter(row => row.dayKey === replayDate) || [];
     if (INDEX_MARKET_SECIDS[indexKey] && !canonical && (!fastMode || period !== 'regular')) {
-      officialIndexCloses(indexKey).catch(() => {});
+      officialIndexCloses(indexKey).catch(console.error);
     }
     const yearRangePromise = fastMode
       ? Promise.resolve(cachedYearRange)
