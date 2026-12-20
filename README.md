@@ -22,6 +22,25 @@
 - PM2：开机自动启动 `sox-dashboard`
 - Python 脚本：富途取数及主进程异常时的独立回退
 
+## 网站端 SOX / NDX 权重
+
+`/api/data?index=sox` 和 `/api/data?index=ndx` 的 `stocks[].weight` 是全指数份额，合计为 1。指数本身的分时和收盘数据仍优先使用官方行情。需要合成时，按以下顺序选取权重。
+
+1. 后台每 6 小时同步 Nasdaq Global Index Watch 开盘权重。每次请求限时 1.8 秒，失败后沿用可用缓存。只有名单匹配、所有权重为正且合计接近 1 或 100 的完整表才会替换权重缓存。按交易日保留 24 份，使用不晚于目标日期且不超过 7 个自然日的最近一份。
+2. 使用富途行情或本地快照中的 `marketCap` 估算修正市值权重。有效市值覆盖至少 90% 的静态权重时，用已知市值和对应份额估算少量缺失值。SOX 按排名执行 12%、10%、8% 和其余各 4% 的上限，按比例重新分配超额。TSM 的全球市值用跟踪基金的份额限制，降低存托凭证口径差异。NDX 先按公司检查单一公司 24% 和大于 4.5% 的公司合计 48% 两道门槛，触发时分别调整到 20% 和 40%。Alphabet 总市值只计一次，再按静态比例拆回 GOOGL 和 GOOG。证券层面应用年度 15% / 14% 和前五合计 40% / 38.5% 规则。估算缺少官方调整股数及完整的调仓历史，与实际每日权重会有偏差。
+3. 市值不足时使用 `index-weights.json`。历史回放有对应的归档时，优先于当前市值选用交易日前最近的跟踪基金持仓。早于全部归档时用最早一份。新增股票暂用被替换股票的份额。跟踪基金持仓只作近似，不能当作 Nasdaq 官方发布的指数权重。
+
+静态表取自 Invesco SOXQ 和 QQQ 的公开持仓，在以下归档的 `api/invesco/funds/{SOXQ,QQQ}/holdings/001.json` 中按网站名单提取 `Weight`，剔除现金等项目后分别归一化。日期是持仓收盘日，可核对同目录的 `meta.json`。
+
+- [2026-11-25](https://github.com/daggerok/Invesco/tree/2c70fdba5d703b3c6f89ca301655848e51f7294c/api/invesco/funds)
+- [2026-12-04](https://github.com/daggerok/Invesco/tree/caf7589f9f3c77cc816b2e68b2ce894670245d1e/api/invesco/funds)
+- [2026-12-11](https://github.com/daggerok/Invesco/tree/7787e0866c2834529930e86435e29c1b36d7a1c7/api/invesco/funds)
+- [2026-12-17](https://github.com/daggerok/Invesco/tree/413848be46731765f30ccd22ffd61c893b3b35d1/api/invesco/funds)
+
+每个美股交易日从前一晚夜盘开始。快照和限流历史请求共用当日全指数权重，各自按首批有效成员锁定篮子。每只股票的收益率乘以它在篮子中的归一化权重，再求和。尚未报价时按基准价计，之后缺分钟沿用上一笔。盘后改用当日常规盘收盘价为基准。日篮子的成员和权重随分时快照保存，盘中收到的新权重不会重写当天曲线。多日请求按权重优先取最多 12 只，`estimatedCoverage` 代表右端交易日实际篮子占全指数的份额，`estimatedCoverageByDate` 给出各日覆盖率。
+
+运行 `node test/index-weights.js` 可检查权重、缓存、接口和历史跟踪误差。回放使用仓库内 2026-11-27 的分钟数据，仅用前一交易日指数收盘作基准，无目标日收盘校准。对相同股票和分钟比较等权、加权曲线与指数分时的平均绝对误差。样本只覆盖该日的一小段盘中行情。
+
 ## 本地检查
 
 ```powershell
