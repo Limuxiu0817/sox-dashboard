@@ -41,10 +41,19 @@
 
 运行 `node test/index-weights.js` 可检查权重、缓存、接口和历史跟踪误差。回放使用仓库内 2026-11-27 的分钟数据，仅用前一交易日指数收盘作基准，无目标日收盘校准。对相同股票和分钟比较等权、加权曲线与指数分时的平均绝对误差。样本只覆盖该日的一小段盘中行情。
 
+## 网站端指数分时和日收盘价
+
+网站按美东交易日检查盘中分时。相邻五分钟内的价格跳变上限为 NDX 3.5%、SOX 5.5%，按最长连续片段向两端清洗。对昨收或已知收盘价的偏离上限分别为 8%、14%。东方财富回退数据还要核对交易日期、更新时间和独立的指数价位。旧的 `data/index_trend_snapshots.json.gz` 在加载和保存时都会清洗，无需删除快照。遇到异常开盘点时从首个可信分钟开始展示。
+
+日收盘价优先从富途 OpenD 请求 `US..SOX` 和 `US..NDX` 的常规盘不复权日 K（3 秒超时）。最近 12 个已收盘交易日有缺口时，依次用 Yahoo 和 Nasdaq 补齐（各 2.2 秒超时）。每个指数最多保留 60 个交易日，原子写入 `data/index_daily_closes.json`。启动时先读缓存，缺失时 1 分钟后可重试。若所有来源均缺失，图表仍可按成分股收益估算，估算值不会写入日收盘价缓存。
+
+运行 `node test/index-trend-quality.js` 和 `node test/index-daily-closes.js` 可检查分时快照、回退、重启和多日校准。富途虚拟环境中可运行 `python -m unittest test.futu_index_daily` 检查 OpenD 调用参数。
+
 ## 本地检查
 
 ```powershell
 node --check server.js
+node --check index-closes.js
 node --check public/app.js
 node server.js
 ```
