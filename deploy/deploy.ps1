@@ -48,7 +48,7 @@ Write-Host "   Domain : $Domain"
 # ---------- 2. 打包 ----------
 Step 2 9 "打包后端制品"
 Remove-Item $LocalZip -ErrorAction SilentlyContinue
-Compress-Archive -Path "server.js","futu_fetch.py","futu_kline.py","futu_meta.py",
+Compress-Archive -Path "server.js","index-weights.js","index-weights.json","futu_fetch.py","futu_kline.py","futu_meta.py",
   "futu_top10.py","futu_service.py","constituents.json","ndx_constituents.json",
   "top10_constituents.json","ai_main_constituents.json","public","data","deploy" `
   -DestinationPath $LocalZip -Force
