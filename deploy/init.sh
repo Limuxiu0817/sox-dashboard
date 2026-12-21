@@ -111,7 +111,7 @@ cat <<'EOF'
 
  1. 在本地打包后端制品：
     Remove-Item sox-backend.zip -ErrorAction SilentlyContinue
-    Compress-Archive -Path "server.js","index-closes.js","index-weights.js","index-constituents.js","index-weights.json","futu_*.py","constituents.json",
+    Compress-Archive -Path "server.js","index-closes.js","index-weights.js","index-constituents.js","etf-holdings.js","index-weights.json","futu_*.py","constituents.json",
       "ndx_constituents.json","top10_constituents.json","ai_main_constituents.json",
       "public","data","deploy" -DestinationPath "sox-backend.zip" -Force
 

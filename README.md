@@ -9,7 +9,7 @@
 - 盘前、盘中、盘后、夜盘、全天分时段排序
 - 活跃时段约 1 秒刷新，休市自动降频
 - 指数与个股分钟走势、VWAP、高低点、市值和板块分类
-- SOX / NDX 自动同步成分股与开盘权重，四个榜单支持按占比排序
+- SOX / NDX 自动同步官方成分股与指数权重，四个榜单支持按占比排序
 - 微信小程序：`wechat-miniprogram/`
 - 品牌头像：`brand/zero-point-wave-avatar.png`
 
@@ -25,25 +25,29 @@
 
 `/api/data?index=sox|ndx|ai|top10` 和手动刷新接口在 `stocks[]` 中提供 `indexWeight`（份额，0 到 1）与 `indexWeightPct`（百分数，0 到 100）。保留时间字段和 SOX / NDX 的 `weight`。接口不提前舍入，页面按原始值排序并显示两位小数，逐项显示值之和可能因舍入略偏离 100%。
 
-- SOX 和 NDX 使用与指数撮合相同的全指数权重。官方权重不可用时标明估算。
+- SOX 和 NDX 使用与指数撮合相同的全指数权重。表头提示权重来源和日期，纯估算时在表头标明。
 - AI 主线在公开成分股中等权分配。
 - 市值前十五按本榜单中有效美元市值之和计算。没有有效市值的股票两项均为 `null`，页面显示 `--`，升降序均排在最后。
 
-`indexWeightMeta` 返回权重来源 `weightSource`、官方权重交易日 `weightDate`、名单来源 `constituentSource`、名单最近同步时间 `constituentsUpdatedAt`、最近检查时间 `lastCheckedAt`、成分数 `constituentCount` 与实际参与计算的数量 `weightedCount`。最近一次同步错误见顶层 `constituentsSyncError`。
+`indexWeightMeta` 返回权重来源 `weightSource`、GIW 开盘权重交易日或 ETF 持仓日期 `weightDate`、名单来源 `constituentSource`、名单最近同步时间 `constituentsUpdatedAt`、最近检查时间 `lastCheckedAt`、成分数 `constituentCount` 与实际参与计算的数量 `weightedCount`。顶层 `constituentsSyncError` 仅记录名单同步错误。
 
 ### SOX / NDX 自动同步
 
-启动时读取 `data/sox_official_weights.json` 和 `data/ndx_official_weights.json`，兼容旧权重缓存。服务在后台立即请求 Nasdaq Global Index Watch 的 `WeightingData` 开盘表（SOD）。通常每 4 小时检查一次，美东交易日 09:00 至 10:00 每 15 分钟检查一次，每次请求限时 1.8 秒。
+启动时读取 `data/sox_official_weights.json` 和 `data/ndx_official_weights.json`，兼容旧权重缓存。服务在后台立即请求 Nasdaq Global Index Watch 的 `WeightingData` 开盘表（SOD）。通常每 4 小时检查一次，美东交易日 09:00 至 10:00 每 15 分钟检查一次，GIW 请求限时 1.8 秒。
 
-仅接受代码唯一、公司名完整、权重均为正且合计接近 100% 的表。SOX 允许 25 到 35 只，NDX 允许 95 到 108 只，同时检查与当前名单的重合数和接口返回的总条数。异常时沿用上次有效数据，每个指数每 15 分钟最多告警一次。名单和权重在同一个文件中原子替换。静态文件保留中文名称和行业等展示信息，新增股票采用官方英文名和 `US.<代码>`。调仓时立即刷新富途行情并清理受影响的合成曲线缓存，保留官方分时与收盘价。
+名单校验要求代码合法且唯一、公司名完整、返回的总条数与实际一致。名单缩短时必须有总条数。SOX 允许 25 到 35 只，至少与当前名单重合 20 只。NDX 允许 95 到 108 只，至少重合 70 只。通过校验的名单立即生效，即使 GIW 只提供 `Name` 和 `Symbol`。
+
+每个指数的名单和权重写入同一个临时文件后原子替换。没有有效 GIW 权重时先保存名单，随后写入通过校验的 ETF 权重。名单交易日、更新时间、权重生效日与持仓日期分别记录。名单、权重和快照异常按指数和类别分别限频，每 15 分钟最多告警一次。静态文件保留中文名称和行业等展示信息，新增股票采用官方英文名和 `US.<代码>`。调仓时立即刷新富途行情并清理受影响的合成曲线缓存，保留官方分时与收盘价。
 
 ### SOX / NDX 权重来源
 
 指数分时和收盘数据优先使用官方行情。需要合成时，按以下顺序选取权重。
 
-1. 使用不晚于目标日期且不超过 7 个自然日的最近一份 GIW 开盘权重。每个指数最多保留与当前名单匹配的 24 个交易日。
-2. 使用富途行情或本地快照中的 `marketCap` 估算修正市值权重。有效市值覆盖至少 90% 的静态权重时，用已知市值和对应份额估算少量缺失值。SOX 按排名执行 12%、10%、8% 和其余各 4% 的上限，按比例重新分配超额。TSM 的全球市值用跟踪基金的份额限制，降低存托凭证口径差异。NDX 先按公司检查单一公司 24% 和大于 4.5% 的公司合计 48% 两道门槛，触发时分别调整到 20% 和 40%。Alphabet 总市值只计一次，再按静态比例拆回 GOOGL 和 GOOG。证券层面应用年度 15% / 14% 和前五合计 40% / 38.5% 规则。估算缺少官方调整股数及完整的调仓历史，与实际每日权重会有偏差。
-3. 市值不足时使用 `index-weights.json`。历史回放有对应的归档时，优先于当前市值选用交易日前最近的跟踪基金持仓。早于全部归档时用最早一份。新增股票暂用被替换股票的份额。跟踪基金持仓只作近似，不能当作 Nasdaq 官方发布的指数权重。
+1. 优先使用 GIW 的完整开盘权重，要求各项为正、合计与 100% 相差不超过 0.1 个百分点，并排除全部相同的占位值。
+2. GIW 权重缺失或无效时，同一轮请求 CompaniesMarketCap 的 [SOXQ](https://companiesmarketcap.com/invesco-phlx-semiconductor-etf/holdings/) 或 [QQQ](https://companiesmarketcap.com/invesco-qqq-trust/holdings/) 持仓页，限时 4 秒。按持仓日期和代码提取 `aria-valuenow`，缺失时读百分比文本。剔除现金等非成分项后，至少匹配 85% 的股票，匹配项原始合计须在 80% 到 105% 之间。调仓时把剩余份额按新增成分的总市值分配，未知市值取已知均值，全部未知则均分。没有剩余份额时每只先补 0.01 个百分点。最后整体归一化，来源注明新股估算补齐。
+3. 取数失败时沿用与当前名单匹配的有效快照。每个指数最多保留 24 份，按生效交易日选择，权重日期不得超过目标日或早于目标日 7 个自然日以上。
+4. 使用富途行情或本地快照中的 `marketCap` 估算修正市值权重。有效市值覆盖至少 90% 的静态权重时，用已知市值和对应份额估算少量缺失值。SOX 按排名执行 12%、10%、8% 和其余各 4% 的上限，按比例重新分配超额。TSM 的全球市值用跟踪基金的份额限制，降低存托凭证口径差异。NDX 先按公司检查单一公司 24% 和大于 4.5% 的公司合计 48% 两道门槛，触发时分别调整到 20% 和 40%。Alphabet 总市值只计一次，再按静态比例拆回 GOOGL 和 GOOG。证券层面应用年度 15% / 14% 和前五合计 40% / 38.5% 规则。估算缺少官方调整股数及完整的调仓历史，与实际每日权重会有偏差。
+5. 市值不足时使用 `index-weights.json`。历史回放有对应的归档时，优先于当前市值选用交易日前最近的跟踪基金持仓。早于全部归档时用最早一份。新增股票暂用被替换股票的份额。跟踪基金持仓只作近似，不能当作 Nasdaq 官方发布的指数权重。
 
 静态表取自 Invesco SOXQ 和 QQQ 的公开持仓，在以下归档的 `api/invesco/funds/{SOXQ,QQQ}/holdings/001.json` 中按网站名单提取 `Weight`，剔除现金等项目后分别归一化。日期是持仓收盘日，可核对同目录的 `meta.json`。
 
@@ -52,9 +56,9 @@
 - [2026-12-11](https://github.com/daggerok/Invesco/tree/7787e0866c2834529930e86435e29c1b36d7a1c7/api/invesco/funds)
 - [2026-12-17](https://github.com/daggerok/Invesco/tree/413848be46731765f30ccd22ffd61c893b3b35d1/api/invesco/funds)
 
-每个美股交易日从前一晚夜盘开始。快照和限流历史请求共用当日全指数权重，各自按首批有效成员锁定篮子。每只股票的收益率乘以它在篮子中的归一化权重，再求和。尚未报价时按基准价计，之后缺分钟沿用上一笔。盘后改用当日常规盘收盘价为基准。日篮子的成员和权重随分时快照保存。调仓或官方开盘权重更新时重建受影响的篮子。多日请求按权重优先取最多 12 只，`estimatedCoverage` 代表右端交易日实际篮子占全指数的份额，`estimatedCoverageByDate` 给出各日覆盖率。
+每个美股交易日从前一晚夜盘开始。快照和限流历史请求共用当日全指数权重，各自按首批有效成员锁定篮子。每只股票的收益率乘以它在篮子中的归一化权重，再求和。尚未报价时按基准价计，之后缺分钟沿用上一笔。盘后改用当日常规盘收盘价为基准。日篮子的成员和权重随分时快照保存。调仓或 GIW、ETF 权重更新时重建受影响的篮子。多日请求按权重优先取最多 12 只，`estimatedCoverage` 代表右端交易日实际篮子占全指数的份额，`estimatedCoverageByDate` 给出各日覆盖率。
 
-运行 `node test/index-constituents.js` 检查调仓、快照恢复与异常响应，运行 `node test/weight-column.js` 检查四个榜单的接口、格式和排序。运行 `node test/index-weights.js` 可检查权重、缓存、接口和历史跟踪误差。回放使用仓库内 2026-11-27 的分钟数据，仅用前一交易日指数收盘作基准，无目标日收盘校准。对相同股票和分钟比较等权、加权曲线与指数分时的平均绝对误差。样本只覆盖该日的一小段盘中行情。
+运行 `node test/index-constituents.js` 检查调仓、快照恢复与异常响应，运行 `node test/etf-holdings.js` 检查仅有名单时的同步、ETF 解析及调仓补齐，运行 `node test/weight-column.js` 检查四个榜单的接口、格式和排序。运行 `node test/index-weights.js` 可检查权重、缓存、接口和历史跟踪误差。回放使用仓库内 2026-11-27 的分钟数据，仅用前一交易日指数收盘作基准，无目标日收盘校准。对相同股票和分钟比较等权、加权曲线与指数分时的平均绝对误差。样本只覆盖该日的一小段盘中行情。
 
 ## 网站端指数分时和日收盘价
 
@@ -72,6 +76,7 @@
 node --check server.js
 node --check index-closes.js
 node --check index-constituents.js
+node --check etf-holdings.js
 node --check index-weights.js
 node --check public/app.js
 node server.js

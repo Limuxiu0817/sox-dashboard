@@ -1808,7 +1808,7 @@ function renderSegments() {
     state.sortKey === 'marketCap' ? Boolean(state.marketCapAsc) : Boolean(state.periodAsc)
   );
   const meta = state.data?.indexWeightMeta;
-  const estimated = meta?.weightSource?.includes('估算');
+  const estimated = meta?.weightSource?.endsWith('估算');
   const label = top10Mode ? '市值占比' : estimated ? '指数占比（估）' : '指数占比';
   const source = top10Mode
     ? '按前十五中已知市值之和计算，缺失不计入'
@@ -1988,7 +1988,7 @@ async function load(force = false) {
     const previous = state.data?.indexWeightMeta;
     const next = data.indexWeightMeta;
     const revised = previous && next && (previous.constituentsUpdatedAt !== next.constituentsUpdatedAt ||
-      previous.weightSource !== next.weightSource);
+      previous.weightSource !== next.weightSource || previous.weightDate !== next.weightDate);
     if (revised) {
       for (const key of state.indexChartCache.keys()) {
         if (key.startsWith(`${requestedIndex}:`)) state.indexChartCache.delete(key);

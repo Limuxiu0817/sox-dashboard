@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { GIW_SOURCE } = require('../index-constituents');
+const { GIW_SOURCE, GIW_WEIGHT_SOURCE } = require('../index-constituents');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'index-constituents-'));
 const socket = net.createServer(client => client.end());
@@ -34,7 +34,7 @@ function assertAligned(key, payload) {
   const { stocks, constituentCount, indexWeightMeta: meta } = payload;
   assert.equal(constituentCount, stocks.length);
   assert.equal(meta.constituentCount, stocks.length);
-  assert.equal(meta.weightSource, GIW_SOURCE);
+  assert.equal(meta.weightSource, GIW_WEIGHT_SOURCE);
   assert.equal(meta.constituentSource, GIW_SOURCE);
   assert.equal(meta.weightDate, date);
   assert.ok(Date.parse(meta.constituentsUpdatedAt));
@@ -87,6 +87,7 @@ async function testSync(key) {
   const requests = [];
   global.fetch = async (url, options) => {
     requests.push({ url, ...options });
+    if (url.includes('companiesmarketcap.com')) return { ok: false, status: 403 };
     if (response instanceof Error) throw response;
     return { ok: true, json: async () => response };
   };
@@ -107,7 +108,7 @@ async function testSync(key) {
   // The old cache remains readable up to the atomic rename (legacy format).
   const legacy = JSON.stringify([['2026-12-18', oldWeights]]);
   fs.writeFileSync(ctx.weightsFile, legacy);
-  assert.equal(server.buildContext(def, dir).officialWeights.size, 1);
+  assert.equal(server.buildContext(def, dir).weightHistory.size, 1);
   let renamed = false;
   fs.promises.rename = async (from, to) => {
     if (to === ctx.weightsFile) {
@@ -126,6 +127,7 @@ async function testSync(key) {
   assert.ok(renamed);
   assert.equal(duplicate, result);
   assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, 'https://indexes.nasdaqomx.com/Index/WeightingData');
   assert.equal(requests[0].body.get('id'), key.toUpperCase());
   assert.equal(requests[0].body.get('tradeDate'), date);
   assert.equal(requests[0].body.get('timeOfDay'), 'SOD');
@@ -212,10 +214,8 @@ async function testSync(key) {
     { aaData: aaData.map((row, i) => ({ ...row, Symbol: 'Z' +
       String.fromCharCode(65 + Math.floor(i / 26), 65 + i % 26) })) },
     { aaData: aaData.slice(0, -1), iTotalDisplayRecords: aaData.length },
-    changedRow({ Weight: 0 }), changedRow({ Weight: -1 }), changedRow({ Weight: 'N/A' }),
-    changedRow({ Weight: '80%' }), changedRow({ Symbol: 'BAD$' }),
+    changedRow({ Symbol: 'BAD$' }), changedRow({ Symbol: ' ' }),
     changedRow({ Symbol: aaData[1].Symbol }), changedRow({ Name: null }),
-    { aaData: aaData.map(row => ({ ...row, Weight: 1 / aaData.length })) },
     new SyntaxError('truncated JSON'), new Error('timeout')
   ]) {
     const result = await server.syncIndexConstituent(key);
@@ -225,8 +225,19 @@ async function testSync(key) {
     assert.deepEqual(server.indexWeightsForDate(key), corrected);
     assert.equal(fs.readFileSync(ctx.weightsFile, 'utf8'), cacheFile);
   }
-  assert.equal(warnings.length, warningCount + 1);
-  assert.ok(requests.every(r => r.url === 'https://indexes.nasdaqomx.com/Index/WeightingData'));
+  for (response of [
+    changedRow({ Weight: 0 }), changedRow({ Weight: -1 }), changedRow({ Weight: 'N/A' }),
+    changedRow({ Weight: '80%' }), { aaData: aaData.map(row => ({ ...row, Weight: 1 / aaData.length })) }
+  ]) {
+    const result = await server.syncIndexConstituent(key);
+    assert.equal(result.error, undefined);
+    assert.match(result.weightError, /403/);
+    assert.equal(restarted.constituentSync.error, null);
+    assert.deepEqual(server.indexWeightsForDate(key), corrected);
+  }
+  assert.equal(warnings.length, warningCount + 2);
+  assert.ok(warnings[warningCount].includes('成分股'));
+  assert.ok(warnings[warningCount + 1].includes('权重'));
   assert.equal(fs.readFileSync(def.constituentsFile, 'utf8'), JSON.stringify(local));
   assert.equal(fs.readdirSync(dir).some(name => name.endsWith('.tmp')), false);
   if (key === 'ndx') {
@@ -237,6 +248,7 @@ async function testSync(key) {
     assert.ok((await server.syncIndexConstituent(key)).error);
     assert.equal(fs.readFileSync(ctx.weightsFile, 'utf8'), cacheFile);
     shorter[0].Weight = 0.109;
+    response.iTotalRecords = shorter.length;
     const reduction = await server.syncIndexConstituent(key);
     assert.deepEqual(reduction.removed, [symbol]);
     assert.deepEqual(reduction.added, []);
@@ -244,7 +256,20 @@ async function testSync(key) {
     assertAligned(key, await request(dataUrl));
   }
   const corrupt = JSON.parse(cacheFile);
+  // PR #27 saved GIW rows without separate weight dates or sources.
+  delete corrupt.weightSource;
+  delete corrupt.weightDate;
+  delete corrupt.weightEffectiveDate;
+  fs.writeFileSync(ctx.weightsFile, JSON.stringify(corrupt));
+  const legacyEntry = server.buildContext(def, dir).weightHistory.get(date);
+  assert.equal(legacyEntry.weightSource, GIW_WEIGHT_SOURCE);
+  assert.equal(legacyEntry.weightDate, date);
   corrupt.rows[0].weight = 0;
+  fs.writeFileSync(ctx.weightsFile, JSON.stringify(corrupt));
+  const namesOnly = server.buildContext(def, dir);
+  assert.deepEqual(namesOnly.constituents, ctx.constituents);
+  assert.equal(namesOnly.weightHistory.size, 0);
+  corrupt.rows[0].name = '';
   fs.writeFileSync(ctx.weightsFile, JSON.stringify(corrupt));
   assert.deepEqual(server.buildContext(def, dir).constituents, ctx.localConstituents);
 }
