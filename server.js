@@ -4,8 +4,9 @@ const {
   lastSeedDate, fallbackWeights, validatedWeights, modifiedWeights, boardWeights, rankedMembers, weightCoverage
 } = require('./index-weights');
 const {
-  GIW_SOURCE, parseGiw, mergeConstituents, loadSnapshot, saveSnapshot
+  GIW_SOURCE, GIW_WEIGHT_SOURCE, parseGiw, mergeConstituents, loadSnapshot, saveSnapshot
 } = require('./index-constituents');
+const { fetchEtfWeights } = require('./etf-holdings');
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
@@ -614,21 +615,23 @@ async function fetchOfficialWeightings(indexKey, tradeDate, current) {
   return parseGiw(indexKey, await response.json(), current, tradeDate);
 }
 
-function warnSync(ctx, key, message) {
+function warnSync(ctx, key, message, scope = '成分股') {
   const now = Date.now();
-  if (now < (ctx.nextSyncWarning || 0)) return;
-  ctx.nextSyncWarning = now + 15 * 60000;
-  console.warn(`${INDEX_DEFS[key].label} 成分股同步异常，${message}`);
+  ctx.nextSyncWarning ??= {};
+  if (now < (ctx.nextSyncWarning[scope] || 0)) return;
+  ctx.nextSyncWarning[scope] = now + 15 * 60000;
+  console.warn(`${INDEX_DEFS[key].label} ${scope}同步异常，${message}`);
 }
 
 function readOfficialWeights(file, members) {
   try {
     const saved = loadSnapshot(file, null, members, giwTradeDate());
-    if (saved?.list) {
+    if (!saved) return new Map();
+    if (saved.list) {
       const symbols = new Set(members.map(m => m.symbol));
       if (saved.list.length !== symbols.size || saved.list.some(m => !symbols.has(m.symbol))) return new Map();
     }
-    return saved?.history || new Map();
+    return new Map([...saved.history].map(([date, entry]) => [date, entry.weights]));
   } catch {
     return new Map();
   }
@@ -648,80 +651,127 @@ function sameWeights(a, b) {
     Object.keys(a).every(symbol => Math.abs(a[symbol] - b[symbol]) < 1e-12);
 }
 
-async function updateIndexConstituent(indexKey, ctx) {
-  const tradeDate = giwTradeDate();
-  try {
-    const latest = [...(ctx.officialWeights?.keys() || [])].sort().at(-1);
-    if (latest && tradeDate < latest) throw new Error('拒绝回退到更早的交易日');
-    const { rows, weights } = await fetchOfficialWeightings(indexKey, tradeDate, ctx.constituents);
-    const list = mergeConstituents(rows, ctx.localConstituents || ctx.constituents);
-    const previous = new Set(ctx.constituents.map(m => m.symbol));
-    const added = list.filter(m => !previous.has(m.symbol)).map(m => m.symbol);
-    const removed = [...previous].filter(symbol => !weights[symbol]);
-    const changed = added.length > 0 || removed.length > 0;
-    const weightsChanged = !sameWeights(ctx.officialWeights?.get(tradeDate), weights);
-    const updatedAt = new Date(Date.now()).toISOString();
-    const history = changed ? new Map() : new Map(ctx.officialWeights);
-    rememberBoundedCache(history, tradeDate, weights, 24);
-    if (ctx.weightsFile) {
-      try {
-        await saveSnapshot(ctx.weightsFile, indexKey, rows, tradeDate, updatedAt, history);
-      } catch (err) {
-        warnSync(ctx, indexKey, '磁盘缓存写入失败，仅在内存中更新。' + err.message);
-      }
+function usableWeightDate(weightDate, date) {
+  return weightDate <= date && Date.parse(date) - Date.parse(weightDate) <= 7 * 86400000;
+}
+
+function syncedSelection(ctx, date) {
+  const latest = [...(ctx.weightHistory?.keys() || [])].filter(d => d <= date).sort().at(-1);
+  const entry = ctx.weightHistory?.get(latest);
+  if (entry && usableWeightDate(entry.weightDate, date)) return entry;
+}
+
+// A valid GIW list is committed before any ETF request. The second commit
+// changes only the weights and preserves the original GIW timestamp.
+async function publishIndexUpdate(indexKey, ctx, tradeDate, { rows, selection }) {
+  const list = rows ? mergeConstituents(rows, ctx.localConstituents || ctx.constituents) : ctx.constituents;
+  const previous = new Set(ctx.constituents.map(m => m.symbol));
+  const current = new Set(list.map(m => m.symbol));
+  const added = [...current].filter(symbol => !previous.has(symbol));
+  const removed = [...previous].filter(symbol => !current.has(symbol));
+  const changed = added.length > 0 || removed.length > 0;
+  const history = changed ? new Map() : new Map(ctx.weightHistory);
+  const old = syncedSelection(ctx, tradeDate);
+  const weightsChanged = Boolean(selection && (selection.weightSource !== old?.weightSource ||
+    selection.weightDate !== old?.weightDate || !sameWeights(old?.weights, selection.weights)));
+  if (weightsChanged) rememberBoundedCache(history, tradeDate, selection, 24);
+  if (!rows && !weightsChanged) return { indexKey, changed, weightsChanged, added, removed };
+
+  const updatedAt = rows ? new Date(Date.now()).toISOString() : ctx.constituentsUpdatedAt;
+  const listDate = rows ? tradeDate : ctx.constituentSync?.tradeDate ?? null;
+  if (ctx.weightsFile) {
+    try {
+      await saveSnapshot(ctx.weightsFile, indexKey, list, listDate, updatedAt, history);
+    } catch (err) {
+      warnSync(ctx, indexKey, '磁盘缓存写入失败，仅在内存中更新。' + err.message, '快照');
     }
-    // Publish the entire validated snapshot in one turn of the event loop.
+  }
+  ctx.weightHistory = history;
+  if (rows) {
     ctx.constituents = list;
     ctx.constituentsUpdatedAt = updatedAt;
-    ctx.officialWeights = history;
     ctx.constituentSync = { source: GIW_SOURCE, tradeDate, error: null, lastCheckedAt: updatedAt };
-    if (changed) {
-      ctx.store = activeStore(list, ctx.store);
-      ctx.pendingQuotes = new Set(added);
-      futuQuoteCache = {};
-      ctx.indexDays?.clear();
-      console.log(
-        `${INDEX_DEFS[indexKey].label} ${tradeDate} 成分股新增 ${added.join(',') || '无'}，移出 ${removed.join(',') || '无'}`
-      );
+  }
+  if (changed) {
+    ctx.store = activeStore(list, ctx.store);
+    ctx.pendingQuotes = new Set(added);
+    futuQuoteCache = {};
+    ctx.indexDays?.clear();
+    console.log(
+      `${INDEX_DEFS[indexKey].label} ${tradeDate} 成分股新增 ${added.join(',') || '无'}，移出 ${removed.join(',') || '无'}`
+    );
+  }
+  if (changed || weightsChanged) {
+    ctx.capWeights = null;
+    for (const date of ctx.indexDays?.keys() || []) {
+      if (date >= tradeDate) ctx.indexDays.delete(date);
     }
-    if (changed || weightsChanged) {
-      ctx.capWeights = null;
-      for (const date of ctx.indexDays?.keys() || []) {
-        if (date >= tradeDate) ctx.indexDays.delete(date);
-      }
-      invalidateCompositeCaches(indexKey);
-      if (process.env.SOX_SKIP_LISTEN !== '1') scheduleBasketSave();
-    }
-    return { indexKey, changed, weightsChanged, added, removed };
+    invalidateCompositeCaches(indexKey);
+    if (process.env.SOX_SKIP_LISTEN !== '1') scheduleBasketSave();
+  }
+  return { indexKey, changed, weightsChanged, added, removed };
+}
+
+async function updateIndexConstituent(indexKey, ctx, onChange) {
+  const tradeDate = giwTradeDate();
+  const latest = [...(ctx.weightHistory?.keys() || [])].sort().at(-1);
+  const backwards = tradeDate < ctx.constituentSync?.tradeDate || tradeDate < latest;
+  let result;
+  try {
+    if (backwards) throw new Error('拒绝回退到更早的交易日');
+    const { rows, weights } = await fetchOfficialWeightings(indexKey, tradeDate, ctx.constituents);
+    const official = weights && { weights, weightSource: GIW_WEIGHT_SOURCE, weightDate: tradeDate };
+    result = await publishIndexUpdate(indexKey, ctx, tradeDate, { rows, selection: official });
+    if (result.changed) onChange?.(indexKey, result.added);
+    if (official) return result;
   } catch (err) {
     ctx.constituentSync = {
       ...ctx.constituentSync, error: err.message, lastCheckedAt: new Date(Date.now()).toISOString()
     };
-    warnSync(ctx, indexKey, '保留原名单和权重。' + err.message);
-    return { indexKey, changed: false, error: err.message };
+    warnSync(ctx, indexKey, '保留原名单。' + err.message);
+    result = { indexKey, changed: false, weightsChanged: false, error: err.message };
+    if (backwards) return result;
   }
+
+  try {
+    const etf = await fetchEtfWeights(indexKey, ctx.constituents, ctx.store);
+    const old = syncedSelection(ctx, tradeDate);
+    if (!usableWeightDate(etf.weightDate, tradeDate)) {
+      throw new Error('ETF 持仓日期超出有效范围');
+    }
+    if (old && (etf.weightDate < old.weightDate ||
+        (old.weightSource === GIW_WEIGHT_SOURCE && etf.weightDate === old.weightDate))) return result;
+    const update = await publishIndexUpdate(indexKey, ctx, tradeDate, { selection: etf });
+    result.weightsChanged = update.weightsChanged;
+  } catch (err) {
+    warnSync(ctx, indexKey, '沿用有效快照或估算权重。' + err.message, '权重');
+    result.weightError = err.message;
+  }
+  return result;
 }
 
-function syncIndexConstituent(indexKey) {
+function syncIndexConstituent(indexKey, onChange) {
   const ctx = contexts[indexKey];
-  ctx.syncInFlight ??= updateIndexConstituent(indexKey, ctx)
+  ctx.syncInFlight ??= updateIndexConstituent(indexKey, ctx, onChange)
     .finally(() => { ctx.syncInFlight = null; });
   return ctx.syncInFlight;
 }
 
+function refreshNewMembers(key, added) {
+  refreshData(key).then(async () => {
+    // Quote snapshots normally carry the historical high/low. Populate the
+    // details cache sequentially to avoid flooding the K-line workers.
+    if (contexts[key].status.futuConnected) {
+      for (const symbol of added) {
+        if (contexts[key].store[symbol]) await fetchFutuMeta(symbol, { futuOnly: true });
+      }
+    }
+  }).catch(err => console.error(`${key} 成分股切换后刷新失败。`, err.message));
+}
+
 function syncAndRefreshConstituents() {
   for (const key of Object.keys(INDEX_MARKET_SECIDS)) {
-    syncIndexConstituent(key).then(async ({ changed, added }) => {
-      if (!changed) return;
-      await refreshData(key);
-      // Quote snapshots normally carry the historical high/low. Populate the
-      // details cache sequentially to avoid flooding the K-line workers.
-      if (contexts[key].status.futuConnected) {
-        for (const symbol of added) {
-          if (contexts[key].store[symbol]) await fetchFutuMeta(symbol, { futuOnly: true });
-        }
-      }
-    }).catch(err => console.error(`${key} 成分股切换后刷新失败。`, err.message));
+    syncIndexConstituent(key, refreshNewMembers).catch(err => console.error(`${key} 同步失败。`, err.message));
   }
 }
 
@@ -1632,10 +1682,8 @@ function indexWeightSelection(indexKey, date) {
   const ctx = contexts[indexKey];
   const frozen = ctx.indexDays?.get(date);
   if (frozen) return frozen;
-  const latest = [...(ctx.officialWeights?.keys() || [])].filter(d => d <= date).sort().at(-1);
-  if (latest && Date.parse(date) - Date.parse(latest) <= 7 * 86400000) {
-    return { weights: ctx.officialWeights.get(latest), weightSource: GIW_SOURCE, weightDate: latest };
-  }
+  const synced = syncedSelection(ctx, date);
+  if (synced) return synced;
   // A current market-cap snapshot must not overwrite a dated historical basket.
   if (date <= lastSeedDate && date < currentIndexDate()) {
     return { weights: fallbackWeights(indexKey, ctx.constituents, date), weightSource: '跟踪基金持仓估算' };
@@ -1771,7 +1819,7 @@ function buildContext(def, dataDir = DATA_DIR) {
   return {
     ...ctx,
     localConstituents: loaded.list,
-    officialWeights: saved?.history || new Map(),
+    weightHistory: saved?.history || new Map(),
     constituents: list,
     constituentsUpdatedAt: saved?.updatedAt || loaded.updatedAt,
     constituentSync: {
@@ -2738,17 +2786,14 @@ function restoreDailyBaskets(baskets) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(entry?.date)) continue;
       const rows = Object.entries(entry.weights || {}).map(([symbol, weight]) => ({symbol, weight}));
       const weights = validatedWeights(rows, ctx.constituents);
-      // A crash may leave an older curve snapshot beside the new SOD file.
-      const latest = ctx.constituentSync?.tradeDate;
-      const hasOfficial = latest && entry.date >= latest && Date.parse(entry.date) - Date.parse(latest) <= 7 * 86400000;
-      if (!weights || (hasOfficial && !sameWeights(weights, ctx.officialWeights.get(latest)))) {
+      // A crash may leave an older curve beside a new GIW or ETF snapshot.
+      const synced = syncedSelection(ctx, entry.date);
+      if (!weights || (synced && !sameWeights(weights, synced.weights))) {
         invalidateCompositeCaches(key);
         continue;
       }
       ctx.indexDays ??= new Map();
-      const day = hasOfficial
-        ? { weights: ctx.officialWeights.get(latest), weightSource: GIW_SOURCE, weightDate: latest }
-        : { weights, weightSource: entry.weightSource, weightDate: entry.weightDate };
+      const day = synced ? { ...synced } : { weights, weightSource: entry.weightSource, weightDate: entry.weightDate };
       for (const scope of ['snapshot', 'history']) {
         if (!Array.isArray(entry[scope])) continue;
         const symbols = new Set(entry[scope]);

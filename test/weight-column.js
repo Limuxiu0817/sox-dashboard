@@ -70,16 +70,32 @@ function testUi() {
   assert.doesNotMatch(html, /time-col|更新时间/);
   const app = fs.readFileSync(require.resolve('../public/app.js'), 'utf8');
   const state = { sortKey: 'regular', indexKey: 'sox' };
+  const empty = { querySelectorAll: () => [] };
+  const classList = { toggle() {} };
+  const els = {
+    segments: empty, table: empty, weightLabel: { closest() { return this; } }, phoneWeightSort: { classList }
+  };
   const ui = vm.createContext({
+    els, document: { body: { dataset: {}, classList } }, setText(el, text) { el.textContent = text; },
     state, render() {}, indexChartPeriodKey: () => state.sortKey,
     PERIOD_KEYS: ['regular'], SORT_KEYS: ['regular', 'marketCap']
   });
   for (const [start, end] of [
+    ['function renderSegments', 'function chooseDefaultSort'],
     ['function formatWeight', 'function formatPct'],
     ['function compareWeight', 'function compareMarketCap'],
     ['function changeSort', 'els.phoneWeightSort.addEventListener']
   ]) {
     vm.runInContext(app.slice(app.indexOf(start), app.indexOf(end)), ui);
+  }
+  for (const source of ['SOXQ 持仓权重', 'QQQ 持仓权重（新股估算补齐）', '修正市值估算', '跟踪基金持仓估算']) {
+    const estimated = source === '修正市值估算' || source === '跟踪基金持仓估算';
+    state.data = { indexWeightMeta: { weightSource: source, weightDate: '2026-12-17' } };
+    ui.renderSegments();
+    assert.equal(els.weightLabel.textContent, estimated ? '指数占比（估）' : '指数占比');
+    assert.equal(els.phoneWeightSort.textContent, estimated ? '估算占比 ↕' : '指数占比 ↕');
+    assert.equal(els.weightLabel.title, source + ' · 2026-12-17');
+    assert.equal(els.phoneWeightSort.title, els.weightLabel.title);
   }
   for (const value of [null, undefined, '', NaN, Infinity]) assert.equal(ui.formatWeight(value), '--');
   assert.equal(ui.formatWeight(12), '12.00%');

@@ -99,6 +99,7 @@ async function testOfficial() {
   }));
   let request;
   global.fetch = async (url, init) => {
+    if (url.includes('companiesmarketcap.com')) throw new Error('offline');
     request = init;
     return { ok: true, json: async () => ({ aaData: rows }) };
   };
@@ -144,7 +145,9 @@ function testBasket(key, head, tail, missing) {
   near((rows[0].close - 1000) / (rows[2].close - 1000), weights[head] / weights[tail]);
   // A late new member and a mid-session feed update must not reweight the path.
   history.rows[missing] = bars(pre, 100, 200);
-  ctx.officialWeights = new Map([[friday, { ...weights, [head]: weights[tail], [tail]: weights[head] }]]);
+  ctx.weightHistory = new Map([[friday, {
+    weightDate: friday, weights: { ...weights, [head]: weights[tail], [tail]: weights[head] }
+  }]]);
   assert.deepEqual(calculate(), rows);
   history.rows[tail] = [];
   history.rows[head] = bars(pre + 180000, 100);
@@ -172,7 +175,8 @@ function testBasket(key, head, tail, missing) {
 
   const persisted = JSON.parse(JSON.stringify(server.indexTrendSnapshotPayload().baskets));
   const restarted = setup(key, store);
-  restarted.officialWeights = ctx.officialWeights;
+  // A new basket effective next session must not change the frozen Friday basket.
+  restarted.weightHistory = new Map([['2026-12-21', ctx.weightHistory.get(friday)]]);
   server.restoreDailyBaskets(persisted);
   near(server.indexWeightsForDate(key, friday)[head], weights[head]);
   assert.equal(restarted.indexDays.get(friday).history.members.length, 2);

@@ -39,7 +39,7 @@ function officialWeight(row) {
   return /^(?:\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : NaN;
 }
 
-function validatedWeights(rows, members, tolerancePct = 1) {
+function validatedWeights(rows, members, tolerancePct = 1, { allowEqual = false } = {}) {
   if (rows.length !== members.length || !rows.every(row => positive(row.weight))) return null;
   const symbols = new Set(rows.map(row => row.symbol));
   if (symbols.size !== members.length || members.some(m => !symbols.has(m.symbol))) return null;
@@ -47,7 +47,9 @@ function validatedWeights(rows, members, tolerancePct = 1) {
   // GIW can return fractions, percentages, or a names-only/limited response.
   if (Math.abs(total - 1) * 100 > tolerancePct + 1e-9 &&
       Math.abs(total - 100) > tolerancePct + 1e-9) return null;
-  if (rows.every(row => row.weight === rows[0].weight)) return null;
+  if (!allowEqual && rows.every(row => row.weight === rows[0].weight)) return null;
+  // A snapshot of normalized fractions should round-trip without floating-point drift.
+  if (Math.abs(total - 1) < 1e-12) return Object.fromEntries(rows.map(row => [row.symbol, row.weight]));
   return normalized(rows);
 }
 
