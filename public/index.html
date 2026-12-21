@@ -6,14 +6,14 @@
     <meta name="theme-color" content="#0a1118" />
     <title>零点波动 · 个人数据轨迹观察</title>
     <link rel="icon" type="image/png" href="/zero-point-wave-avatar.png?v=3ffe26eb0ede" />
-    <link rel="stylesheet" href="/styles.css?v=aeaaf888f5a9" />
+    <link rel="stylesheet" href="/styles.css?v=385f691b0c95" />
   </head>
   <body class="dark">
     <header class="topbar">
       <div class="brand-lockup">
         <div class="phone-copy phone-only">
           <div class="phone-kicker" id="phoneKicker">ZERO POINT WAVE · DATA TRACE</div>
-          <div class="phone-title" id="phoneTitle">费城半导体 · 30 只成分股</div>
+          <div class="phone-title" id="phoneTitle">费城半导体</div>
           <div class="phone-subtitle" id="phoneSubtitle">分时轨迹 · 成分股变化记录</div>
         </div>
         <div class="brand-name">零点波动</div>
@@ -159,6 +159,7 @@
           <div class="phone-list-subtitle" id="phoneListSubtitle">盘中涨跌幅</div>
         </div>
         <div class="phone-stock-count" id="phoneStockCount"></div>
+        <button class="weight-sort" id="phoneWeightSort" type="button">指数占比</button>
       </div>
 
       <div class="table-wrap">
@@ -176,7 +177,9 @@
               <th class="sortable" data-sort="overnight">夜盘 <span class="arrow"></span></th>
               <th class="sortable" data-sort="full">全天 <span class="arrow"></span></th>
               <th class="price-col">最新价</th>
-              <th class="time-col">更新时间</th>
+              <th class="weight-col sortable" data-sort="indexWeight" scope="col">
+                <button class="weight-sort" type="button"><span id="weightLabel">指数占比</span><span class="arrow" aria-hidden="true"></span></button>
+              </th>
             </tr>
           </thead>
           <tbody id="tableBody">
@@ -247,6 +250,6 @@
       </p>
     </footer>
 
-    <script src="/app.js?v=5e2d08ea0024"></script>
+    <script src="/app.js?v=2b1d5ad6f138"></script>
   </body>
 </html>

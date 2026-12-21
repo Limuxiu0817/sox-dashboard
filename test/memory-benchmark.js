@@ -15,8 +15,9 @@ function rssMb() {
 
 function generateSnapshot(filePath) {
   const indexes = {
-    sox: Array.from({ length: 30 }, (_, i) => `S${String(i).padStart(2, '0')}`),
-    ndx: Array.from({ length: 101 }, (_, i) => `N${String(i).padStart(3, '0')}`),
+    // Startup prunes inactive tickers. Exercise the full resident market data.
+    sox: require('../constituents.json').map(item => item.symbol),
+    ndx: require('../ndx_constituents.json').map(item => item.symbol),
     top10: Array.from({ length: 15 }, (_, i) => `T${String(i).padStart(2, '0')}`),
     ai: Array.from({ length: 30 }, (_, i) => `A${String(i).padStart(2, '0')}`)
   };

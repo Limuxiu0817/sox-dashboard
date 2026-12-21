@@ -1,8 +1,11 @@
 const http = require('http');
 const { createDailyCloses } = require('./index-closes');
 const {
-  lastSeedDate, fallbackWeights, officialWeight, validatedWeights, modifiedWeights, rankedMembers, weightCoverage
+  lastSeedDate, fallbackWeights, validatedWeights, modifiedWeights, boardWeights, rankedMembers, weightCoverage
 } = require('./index-weights');
+const {
+  GIW_SOURCE, parseGiw, mergeConstituents, loadSnapshot, saveSnapshot
+} = require('./index-constituents');
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
@@ -85,13 +88,10 @@ const REFRESH_MS = Number(process.env.REFRESH_MS || 1000);
 const REQUEST_TIMEOUT_MS = 12000;
 const FUTU_HOST = process.env.FUTU_HOST || '127.0.0.1';
 const FUTU_PORT = Number(process.env.FUTU_PORT || 11111);
-const INDEX_CONSTITUENT_SYNC_MS = 6 * 60 * 60 * 1000;
+const INDEX_CONSTITUENT_SYNC_MS = 4 * 60 * 60 * 1000;
 const TOP_MARKET_CAP_LIMIT = 15;
 const WEIGHT_TIMEOUT_MS = 1800;
 const INDEX_WEIGHTING_URL = 'https://indexes.nasdaqomx.com/Index/WeightingData';
-const NDX_PUBLIC_COMPONENTS_URL =
-  'https://api.nasdaq.com/api/quote/list-type/nasdaq100?assetclass=index';
-
 const FALLBACK_CONSTITUENTS = [
   ['NVDA', '英伟达'],
   ['AVGO', '博通'],
@@ -494,7 +494,7 @@ const INDEX_DEFS = {
   sox: {
     key: 'sox',
     label: 'SOX',
-    title: '费城半导体 · 30 只成分股',
+    title: '费城半导体',
     eyebrow: '零点波动 · PHLX Semiconductor Index',
     constituentsFile: CONSTITUENTS_FILE,
     snapshotFile: SNAPSHOT_FILE,
@@ -504,7 +504,7 @@ const INDEX_DEFS = {
   ndx: {
     key: 'ndx',
     label: 'NDX',
-    title: '纳斯达克100 · 101 只成分股',
+    title: '纳斯达克100',
     eyebrow: '零点波动 · Nasdaq-100 Index',
     constituentsFile: NDX_CONSTITUENTS_FILE,
     snapshotFile: NDX_SNAPSHOT_FILE,
@@ -545,11 +545,15 @@ function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
+function indexTitle(def, count) {
+  return INDEX_MARKET_SECIDS[def.key] ? `${def.title} · ${count} 只成分股` : def.title;
+}
+
 function createInitialStatus(def) {
   return {
     index: def.key,
     indexLabel: def.label,
-    indexTitle: def.title,
+    indexTitle: indexTitle(def, def.expectedLength),
     indexEyebrow: def.eyebrow,
     source: '等待数据',
     lastUpdated: null,
@@ -587,34 +591,13 @@ function formatDateParts(parts) {
   return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`;
 }
 
-function recentBusinessDates(limit = 5) {
-  const dates = [];
-  const start = Date.now();
-  for (let offset = 0; offset < 14 && dates.length < limit; offset += 1) {
-    const parts = getEtParts(new Date(start - offset * 86400000));
-    if (parts.weekday >= 1 && parts.weekday <= 5) dates.push(formatDateParts(parts));
-  }
-  return dates;
+function giwTradeDate() {
+  const et = getEtParts(new Date(Date.now()));
+  return isUsMarketTradingDay(et) ? formatDateParts(et) : mostRecentCompletedTradingDate();
 }
 
-function cleanConstituentName(value, symbol) {
-  const cleaned = String(value || '')
-    .replace(
-      /\s+(?:CMN|COMMON STOCK|ORDINARY SHARES?|AMERICAN DEPOSITARY SHARES?|ADS|ADR).*$/i,
-      ''
-    )
-    .replace(/\s+/g, ' ')
-    .trim();
-  return cleaned || symbol;
-}
-
-async function fetchOfficialWeightings(indexKey, tradeDate) {
+async function fetchOfficialWeightings(indexKey, tradeDate, current) {
   const code = INDEX_DEFS[indexKey].label;
-  const body = new URLSearchParams({
-    id: code,
-    tradeDate,
-    timeOfDay: 'SOD'
-  });
   const response = await fetch(INDEX_WEIGHTING_URL, {
     method: 'POST',
     headers: {
@@ -624,199 +607,129 @@ async function fetchOfficialWeightings(indexKey, tradeDate) {
       'User-Agent': 'SoxDashboard/1.0',
       'X-Requested-With': 'XMLHttpRequest'
     },
-    body,
+    body: new URLSearchParams({ id: code, tradeDate, timeOfDay: 'SOD' }),
     signal: AbortSignal.timeout(WEIGHT_TIMEOUT_MS)
   });
-  if (!response.ok) throw new Error(`官方指数名单 HTTP ${response.status}`);
-  const payload = await response.json();
-  const rows = Array.isArray(payload.aaData) ? payload.aaData : [];
-  return rows.map((row) => ({
-    symbol: String(row.Symbol || '').trim().toUpperCase(),
-    name: cleanConstituentName(row.Name, row.Symbol),
-    weight: officialWeight(row)
-  }));
+  if (!response.ok || response.status === 206) throw new Error(`GIW HTTP ${response.status}`);
+  return parseGiw(indexKey, await response.json(), current, tradeDate);
 }
 
-async function fetchNasdaq100Fallback() {
-  const response = await fetch(NDX_PUBLIC_COMPONENTS_URL, {
-    headers: {
-      Accept: 'application/json',
-      'User-Agent': 'SoxDashboard/1.0'
-    },
-    signal: AbortSignal.timeout(WEIGHT_TIMEOUT_MS)
-  });
-  if (!response.ok) throw new Error(`Nasdaq-100 成分接口 HTTP ${response.status}`);
-  const payload = await response.json();
-  const rows = payload?.data?.data?.rows;
-  if (!Array.isArray(rows)) throw new Error('Nasdaq-100 成分接口返回格式异常');
-  return rows.map((row) => ({
-    symbol: String(row.symbol || '').trim().toUpperCase(),
-    name: cleanConstituentName(row.companyName, row.symbol)
-  }));
+function warnSync(ctx, key, message) {
+  const now = Date.now();
+  if (now < (ctx.nextSyncWarning || 0)) return;
+  ctx.nextSyncWarning = now + 15 * 60000;
+  console.warn(`${INDEX_DEFS[key].label} 成分股同步异常，${message}`);
 }
-
-function validateConstituents(indexKey, rows) {
-  const def = INDEX_DEFS[indexKey];
-  const normalized = [];
-  const seen = new Set();
-  for (const row of rows) {
-    const symbol = String(row.symbol || '').trim().toUpperCase();
-    if (!/^[A-Z0-9.-]{1,12}$/.test(symbol) || seen.has(symbol)) continue;
-    seen.add(symbol);
-    normalized.push({
-      symbol,
-      name: cleanConstituentName(row.name, symbol)
-    });
-  }
-  if (normalized.length !== def.expectedLength) {
-    throw new Error(
-      `${def.label} 名单数量异常：应为 ${def.expectedLength}，实际 ${normalized.length}`
-    );
-  }
-  const current = contexts[indexKey]?.constituents || def.fallback;
-  const currentSymbols = new Set(current.map((item) => item.symbol));
-  const overlap = normalized.filter((item) => currentSymbols.has(item.symbol)).length;
-  const minimumOverlap = def.expectedLength >= 100 ? 70 : 20;
-  if (overlap < minimumOverlap) {
-    throw new Error(`${def.label} 名单变化异常：仅 ${overlap} 只与现有名单重合`);
-  }
-  return normalized;
-}
-
-function persistConstituents(def, list, updatedAt) {
-  const payload = list.map((item) => ({ ...item, _updatedAt: updatedAt }));
-  const tempFile = `${def.constituentsFile}.tmp`;
-  fs.writeFileSync(tempFile, JSON.stringify(payload, null, 2), 'utf8');
-  fs.renameSync(tempFile, def.constituentsFile);
-}
-
-async function fetchOfficialConstituents(indexKey) {
-  let lastError = null;
-  for (const tradeDate of recentBusinessDates(5)) {
-    try {
-      const rows = await fetchOfficialWeightings(indexKey, tradeDate);
-      if (rows.length === INDEX_DEFS[indexKey].expectedLength) {
-        return { rows, tradeDate, source: 'Nasdaq Global Index Watch' };
-      }
-      lastError = new Error(
-        `${INDEX_DEFS[indexKey].label} ${tradeDate} 名单数量为 ${rows.length}`
-      );
-    } catch (err) {
-      lastError = err;
-      // Only try earlier dates for a reachable feed with no published rows.
-      break;
-    }
-  }
-  if (indexKey === 'ndx') {
-    try {
-      const rows = await fetchNasdaq100Fallback();
-      if (rows.length === INDEX_DEFS[indexKey].expectedLength) {
-        return {
-          rows,
-          tradeDate: recentBusinessDates(1)[0],
-          source: 'Nasdaq 官方成分接口'
-        };
-      }
-    } catch (err) {
-      lastError = err;
-    }
-  }
-  throw lastError || new Error(`${INDEX_DEFS[indexKey].label} 官方名单暂不可用`);
-}
-
-let constituentSyncInFlight = null;
 
 function readOfficialWeights(file, members) {
-  const cache = new Map();
   try {
-    const entries = JSON.parse(fs.readFileSync(file, 'utf8'));
-    for (const [date, weights] of entries.slice(-24)) {
-      const rows = Object.entries(weights).map(([symbol, weight]) => ({ symbol, weight }));
-      const valid = validatedWeights(rows, members);
-      if (valid && /^\d{4}-\d{2}-\d{2}$/.test(date)) cache.set(date, valid);
+    const saved = loadSnapshot(file, null, members, giwTradeDate());
+    if (saved?.list) {
+      const symbols = new Set(members.map(m => m.symbol));
+      if (saved.list.length !== symbols.size || saved.list.some(m => !symbols.has(m.symbol))) return new Map();
     }
+    return saved?.history || new Map();
   } catch {
-    // Optional, rebuildable cache.
-  }
-  return cache;
-}
-
-async function cacheOfficialWeights(ctx, date, rows) {
-  const weights = validatedWeights(rows, ctx.constituents);
-  if (!weights) return;
-  ctx.officialWeights ??= new Map();
-  rememberBoundedCache(ctx.officialWeights, date, weights, 24);
-  const file = ctx.weightsFile;
-  if (!file) return;
-  try {
-    await fs.promises.writeFile(file + '.tmp', JSON.stringify([...ctx.officialWeights]));
-    await fs.promises.rename(file + '.tmp', file);
-  } catch {
-    // A read-only disk must not disable the in-memory feed.
+    return new Map();
   }
 }
 
-async function syncIndexConstituent(indexKey) {
-  const ctx = contexts[indexKey];
-  const def = INDEX_DEFS[indexKey];
+function activeStore(list, store) {
+  return Object.fromEntries(list.map(({ symbol, name, category }) => {
+    const stock = store[symbol] || { symbol };
+    stock.name = name;
+    stock.category = category || CATEGORY_BY_SYMBOL[symbol] || stock.category || '其他';
+    return [symbol, stock];
+  }));
+}
+
+function sameWeights(a, b) {
+  return a && b && Object.keys(a).length === Object.keys(b).length &&
+    Object.keys(a).every(symbol => Math.abs(a[symbol] - b[symbol]) < 1e-12);
+}
+
+async function updateIndexConstituent(indexKey, ctx) {
+  const tradeDate = giwTradeDate();
   try {
-    const result = await fetchOfficialConstituents(indexKey);
-    const next = validateConstituents(indexKey, result.rows);
-    const previousSymbols = ctx.constituents.map((item) => item.symbol);
-    const currentBySymbol = new Map(ctx.constituents.map((item) => [item.symbol, item]));
-    const normalized = next.map((item) => ({
-      ...item,
-      name: currentBySymbol.get(item.symbol)?.name || item.name
-    }));
-    const nextSet = new Set(normalized.map((item) => item.symbol));
-    const added = normalized
-      .filter((item) => !currentBySymbol.has(item.symbol))
-      .map((item) => item.symbol);
-    const removed = previousSymbols.filter((symbol) => !nextSet.has(symbol));
+    const latest = [...(ctx.officialWeights?.keys() || [])].sort().at(-1);
+    if (latest && tradeDate < latest) throw new Error('拒绝回退到更早的交易日');
+    const { rows, weights } = await fetchOfficialWeightings(indexKey, tradeDate, ctx.constituents);
+    const list = mergeConstituents(rows, ctx.localConstituents || ctx.constituents);
+    const previous = new Set(ctx.constituents.map(m => m.symbol));
+    const added = list.filter(m => !previous.has(m.symbol)).map(m => m.symbol);
+    const removed = [...previous].filter(symbol => !weights[symbol]);
     const changed = added.length > 0 || removed.length > 0;
-    const updatedAt = new Date().toISOString();
+    const weightsChanged = !sameWeights(ctx.officialWeights?.get(tradeDate), weights);
+    const updatedAt = new Date(Date.now()).toISOString();
+    const history = changed ? new Map() : new Map(ctx.officialWeights);
+    rememberBoundedCache(history, tradeDate, weights, 24);
+    if (ctx.weightsFile) {
+      try {
+        await saveSnapshot(ctx.weightsFile, indexKey, rows, tradeDate, updatedAt, history);
+      } catch (err) {
+        warnSync(ctx, indexKey, '磁盘缓存写入失败，仅在内存中更新。' + err.message);
+      }
+    }
+    // Publish the entire validated snapshot in one turn of the event loop.
+    ctx.constituents = list;
+    ctx.constituentsUpdatedAt = updatedAt;
+    ctx.officialWeights = history;
+    ctx.constituentSync = { source: GIW_SOURCE, tradeDate, error: null, lastCheckedAt: updatedAt };
     if (changed) {
-      ctx.constituents = normalized;
-      ctx.officialWeights?.clear();
-      ctx.capWeights = null;
-      ctx.constituentsUpdatedAt = updatedAt;
-      for (const symbol of removed) delete ctx.store[symbol];
-      persistConstituents(def, normalized, updatedAt);
+      ctx.store = activeStore(list, ctx.store);
+      ctx.pendingQuotes = new Set(added);
+      futuQuoteCache = {};
+      ctx.indexDays?.clear();
       console.log(
-        `${def.label} 成分股已同步：新增 ${added.join(',') || '无'}；移除 ${
-          removed.join(',') || '无'
-        }`
+        `${INDEX_DEFS[indexKey].label} ${tradeDate} 成分股新增 ${added.join(',') || '无'}，移出 ${removed.join(',') || '无'}`
       );
     }
-    // Weights change far more often than membership.
-    await cacheOfficialWeights(ctx, result.tradeDate, result.rows);
-    ctx.constituentSync = {
-      source: result.source,
-      tradeDate: result.tradeDate,
-      error: null,
-      lastCheckedAt: updatedAt
-    };
-    return { indexKey, changed, added, removed };
+    if (changed || weightsChanged) {
+      ctx.capWeights = null;
+      for (const date of ctx.indexDays?.keys() || []) {
+        if (date >= tradeDate) ctx.indexDays.delete(date);
+      }
+      invalidateCompositeCaches(indexKey);
+      if (process.env.SOX_SKIP_LISTEN !== '1') scheduleBasketSave();
+    }
+    return { indexKey, changed, weightsChanged, added, removed };
   } catch (err) {
     ctx.constituentSync = {
-      ...(ctx.constituentSync || {}),
-      error: err.message,
-      lastCheckedAt: new Date().toISOString()
+      ...ctx.constituentSync, error: err.message, lastCheckedAt: new Date(Date.now()).toISOString()
     };
+    warnSync(ctx, indexKey, '保留原名单和权重。' + err.message);
     return { indexKey, changed: false, error: err.message };
   }
 }
 
-async function syncIndexConstituents() {
-  if (constituentSyncInFlight) return constituentSyncInFlight;
-  constituentSyncInFlight = Promise.all(
-    ['sox', 'ndx'].map((indexKey) => syncIndexConstituent(indexKey))
-  )
-    .then((results) => results.filter((result) => result.changed).map((result) => result.indexKey))
-    .finally(() => {
-      constituentSyncInFlight = null;
-    });
-  return constituentSyncInFlight;
+function syncIndexConstituent(indexKey) {
+  const ctx = contexts[indexKey];
+  ctx.syncInFlight ??= updateIndexConstituent(indexKey, ctx)
+    .finally(() => { ctx.syncInFlight = null; });
+  return ctx.syncInFlight;
+}
+
+function syncAndRefreshConstituents() {
+  for (const key of Object.keys(INDEX_MARKET_SECIDS)) {
+    syncIndexConstituent(key).then(async ({ changed, added }) => {
+      if (!changed) return;
+      await refreshData(key);
+      // Quote snapshots normally carry the historical high/low. Populate the
+      // details cache sequentially to avoid flooding the K-line workers.
+      if (contexts[key].status.futuConnected) {
+        for (const symbol of added) {
+          if (contexts[key].store[symbol]) await fetchFutuMeta(symbol, { futuOnly: true });
+        }
+      }
+    }).catch(err => console.error(`${key} 成分股切换后刷新失败。`, err.message));
+  }
+}
+
+function syncDue(last, now) {
+  if (now - last >= INDEX_CONSTITUENT_SYNC_MS) return true;
+  const et = getEtParts(new Date(now));
+  return isUsMarketTradingDay(et) && et.minutes >= 9 * 60 && et.minutes <= 10 * 60 &&
+    now - last >= 15 * 60000;
 }
 
 function loadStore(file) {
@@ -1712,23 +1625,30 @@ function currentIndexDate() {
 // Only the first usable basket locks a session. Looking up candidates during
 // cold-start backfill must not lock in a partial set or prevent a GIW refresh.
 function indexWeightsForDate(indexKey, date = currentIndexDate()) {
+  return indexWeightSelection(indexKey, date).weights;
+}
+
+function indexWeightSelection(indexKey, date) {
   const ctx = contexts[indexKey];
   const frozen = ctx.indexDays?.get(date);
-  if (frozen) return frozen.weights;
+  if (frozen) return frozen;
   const latest = [...(ctx.officialWeights?.keys() || [])].filter(d => d <= date).sort().at(-1);
   if (latest && Date.parse(date) - Date.parse(latest) <= 7 * 86400000) {
-    return ctx.officialWeights.get(latest);
+    return { weights: ctx.officialWeights.get(latest), weightSource: GIW_SOURCE, weightDate: latest };
   }
   // A current market-cap snapshot must not overwrite a dated historical basket.
   if (date <= lastSeedDate && date < currentIndexDate()) {
-    return fallbackWeights(indexKey, ctx.constituents, date);
+    return { weights: fallbackWeights(indexKey, ctx.constituents, date), weightSource: '跟踪基金持仓估算' };
   }
   if (!ctx.capWeights || Date.now() >= ctx.capWeights.expires || ctx.capWeights.date !== date) {
     const seed = fallbackWeights(indexKey, ctx.constituents, date);
     const dynamic = modifiedWeights(indexKey, ctx.constituents, ctx.store, seed);
-    ctx.capWeights = { date, weights: dynamic || seed, expires: Date.now() + (dynamic ? 60000 : 5000) };
+    ctx.capWeights = {
+      date, weights: dynamic || seed, expires: Date.now() + (dynamic ? 60000 : 5000),
+      weightSource: dynamic ? '修正市值估算' : '跟踪基金持仓估算'
+    };
   }
-  return ctx.capWeights.weights;
+  return ctx.capWeights;
 }
 
 // Imported history can have its own, older constituent list.
@@ -1755,11 +1675,17 @@ function dailyBasket(indexKey, date, available, scope) {
   ctx.indexDays ??= new Map();
   let day = ctx.indexDays.get(date);
   if (day?.[scope]) return day[scope];
-  const weights = day?.weights ?? weightsForMembers(indexKey, date, available);
+  const selection = day || indexWeightSelection(indexKey, date);
+  const { weights } = selection;
+  // Imported history with an unrelated universe must never freeze the
+  // live table's trading-day weights.
+  if (!available.some(item => weights[item.symbol] > 0)) {
+    return makeBasket(fallbackWeights(indexKey, available), available);
+  }
   const basket = makeBasket(weights, available);
   if (basket.members.length) {
     if (!day) {
-      day = { weights };
+      day = { weights, weightDate: selection.weightDate, weightSource: selection.weightSource };
       rememberBoundedCache(ctx.indexDays, date, day, 24);
     }
     day[scope] = basket;
@@ -1826,26 +1752,38 @@ function persistStoresSync() {
   }
 }
 
-function buildContext(def) {
+function buildContext(def, dataDir = DATA_DIR) {
   const loaded = loadConstituents(def);
   const store = loadStore(def.snapshotFile);
   hydrateStoreMinutes(def.key, store);
   const weightsFile = INDEX_MARKET_SECIDS[def.key]
-    ? path.join(DATA_DIR, def.key + '_official_weights.json') : null;
+    ? path.join(dataDir, def.key + '_official_weights.json') : null;
+  const ctx = { def, weightsFile, status: createInitialStatus(def) };
+  let saved;
+  if (weightsFile) {
+    try {
+      saved = loadSnapshot(weightsFile, def.key, loaded.list, giwTradeDate());
+    } catch (err) {
+      warnSync(ctx, def.key, '忽略损坏的快照。' + err.message);
+    }
+  }
+  const list = saved?.list || loaded.list;
   return {
-    weightsFile,
-    officialWeights: weightsFile ? readOfficialWeights(weightsFile, loaded.list) : null,
-    def,
-    constituents: loaded.list,
-    constituentsUpdatedAt: loaded.updatedAt,
+    ...ctx,
+    localConstituents: loaded.list,
+    officialWeights: saved?.history || new Map(),
+    constituents: list,
+    constituentsUpdatedAt: saved?.updatedAt || loaded.updatedAt,
     constituentSync: {
-      source: loaded.source,
-      tradeDate: null,
+      source: saved?.list ? GIW_SOURCE : loaded.source,
+      tradeDate: saved?.tradeDate || null,
       error: null,
-      lastCheckedAt: null
+      lastCheckedAt: saved?.updatedAt || null
     },
-    store,
-    status: createInitialStatus(def)
+    pendingQuotes: saved?.list
+      ? new Set(list.filter(item => !store[item.symbol]?.regular?.price).map(item => item.symbol))
+      : null,
+    store: weightsFile ? activeStore(list, store) : store
   };
 }
 
@@ -2461,7 +2399,7 @@ function mergeFutu(stock, row, session, etLabel, list, now) {
   const validOvernightPrice = validExtendedPrice(overnightPrice);
   resetForNewDay(stock, sessionBase);
   stock.name = list.find((c) => c.symbol === stock.symbol)?.name || stock.name;
-  stock.category = CATEGORY_BY_SYMBOL[stock.symbol] || '其他';
+  stock.category = stock.category || CATEGORY_BY_SYMBOL[stock.symbol] || '其他';
   stock.market = market;
   stock.marketCapCurrency = market === 'HK' ? 'HKD' : 'USD';
   const hkTradeDate =
@@ -2642,7 +2580,7 @@ function mergeSina(stock, quote, session, nowIso, etLabel, list, now) {
   const extPrice = quote.extPrice;
   resetForNewDay(stock, sessionBase);
   stock.name = list.find((c) => c.symbol === stock.symbol)?.name || quote.name || stock.name;
-  stock.category = CATEGORY_BY_SYMBOL[stock.symbol] || '其他';
+  stock.category = stock.category || CATEGORY_BY_SYMBOL[stock.symbol] || '其他';
   stock.market = 'US';
   stock.marketCapCurrency = 'USD';
   const tradeDate = sessionTradeDate(session, nowTs);
@@ -2767,7 +2705,7 @@ function indexTrendSnapshotPayload() {
     const trend = cleanIndexTrend(key, indexTrendCache.get(key));
     if (trend) indexes[key] = trend;
     baskets[key] = Array.from(contexts?.[key]?.indexDays || [], ([date, day]) => ({
-      date, weights: day.weights,
+      date, weights: day.weights, weightSource: day.weightSource, weightDate: day.weightDate,
       snapshot: day.snapshot?.members.map(m => m.symbol),
       history: day.history?.members.map(m => m.symbol)
     }));
@@ -2800,14 +2738,22 @@ function restoreDailyBaskets(baskets) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(entry?.date)) continue;
       const rows = Object.entries(entry.weights || {}).map(([symbol, weight]) => ({symbol, weight}));
       const weights = validatedWeights(rows, ctx.constituents);
-      if (!weights) continue;
+      // A crash may leave an older curve snapshot beside the new SOD file.
+      const latest = ctx.constituentSync?.tradeDate;
+      const hasOfficial = latest && entry.date >= latest && Date.parse(entry.date) - Date.parse(latest) <= 7 * 86400000;
+      if (!weights || (hasOfficial && !sameWeights(weights, ctx.officialWeights.get(latest)))) {
+        invalidateCompositeCaches(key);
+        continue;
+      }
       ctx.indexDays ??= new Map();
-      const day = { weights };
+      const day = hasOfficial
+        ? { weights: ctx.officialWeights.get(latest), weightSource: GIW_SOURCE, weightDate: latest }
+        : { weights, weightSource: entry.weightSource, weightDate: entry.weightDate };
       for (const scope of ['snapshot', 'history']) {
         if (!Array.isArray(entry[scope])) continue;
         const symbols = new Set(entry[scope]);
         const members = ctx.constituents.filter(m => symbols.has(m.symbol));
-        if (members.length) day[scope] = makeBasket(weights, members);
+        if (members.length) day[scope] = makeBasket(day.weights, members);
       }
       ctx.indexDays.set(entry.date, day);
     }
@@ -4189,7 +4135,7 @@ async function hydrateIndexMinuteSeries(indexKey, period, limit = 8, referenceTs
       })
     );
   })().finally(() => {
-    indexMinuteHydration.delete(taskKey);
+    if (indexMinuteHydration.get(taskKey) === task) indexMinuteHydration.delete(taskKey);
     persistMinuteSnapshots();
   });
   indexMinuteHydration.set(taskKey, task);
@@ -4699,17 +4645,18 @@ function getFutuTopMarketCapShared(limit = TOP_MARKET_CAP_LIMIT) {
 }
 
 const FUTU_QUOTE_CACHE_MS = Math.max(900, REFRESH_MS - 100);
-const futuQuoteCache = { timestamp: 0, rows: null, inFlight: null };
+let futuQuoteCache = {};
 
 function getFutuQuotesShared() {
+  const cache = futuQuoteCache;
   const now = Date.now();
   if (
-    futuQuoteCache.rows &&
-    now - futuQuoteCache.timestamp < FUTU_QUOTE_CACHE_MS
+    cache.rows &&
+    now - cache.timestamp < FUTU_QUOTE_CACHE_MS
   ) {
-    return Promise.resolve(futuQuoteCache.rows);
+    return Promise.resolve(cache.rows);
   }
-  if (futuQuoteCache.inFlight) return futuQuoteCache.inFlight;
+  if (cache.inFlight) return cache.inFlight;
 
   const seen = new Set();
   const union = [];
@@ -4721,18 +4668,18 @@ function getFutuQuotesShared() {
       union.push(item);
     }
   }
-  futuQuoteCache.inFlight = fetchFutuQuotes(union)
+  cache.inFlight = fetchFutuQuotes(union)
     .then((rows) => {
       if (rows) {
-        futuQuoteCache.rows = rows;
-        futuQuoteCache.timestamp = Date.now();
+        cache.rows = rows;
+        cache.timestamp = Date.now();
       }
       return rows;
     })
     .finally(() => {
-      futuQuoteCache.inFlight = null;
+      cache.inFlight = null;
     });
-  return futuQuoteCache.inFlight;
+  return cache.inFlight;
 }
 
 function fetchFutuKlineProcess(symbol, period, isCurrent) {
@@ -5017,7 +4964,7 @@ async function fetchFutuMetaUncached(symbol) {
   return meta;
 }
 
-async function fetchFutuMeta(symbol) {
+async function fetchFutuMeta(symbol, { futuOnly = false } = {}) {
   loadAllTimeMetaCache();
   const cached = allTimeCache.get(symbol);
   const storedStock = latestStoredStock(symbol);
@@ -5063,6 +5010,7 @@ async function fetchFutuMeta(symbol) {
       persistAllTimeMetaCache();
       return cached;
     }
+    if (!meta && futuOnly) return null;
     if (!meta && marketForSymbol(symbol) === 'US') {
       try {
         meta = await fetchNasdaqChartMeta(symbol);
@@ -5082,7 +5030,7 @@ async function fetchFutuMeta(symbol) {
   return task;
 }
 
-const refreshInFlight = new Set();
+const refreshInFlight = new Map();
 
 async function refreshTop10Constituents(ctx) {
   const rows = await getFutuTopMarketCapShared(TOP_MARKET_CAP_LIMIT);
@@ -5107,6 +5055,11 @@ async function refreshTop10Constituents(ctx) {
   const previous = ctx.constituents.map((item) => item.symbol).join(',');
   const next = list.map((item) => item.symbol).join(',');
   const updated = previous !== next;
+  ctx.constituentSync.source = '富途美股市值排名';
+  for (const { symbol, marketCap } of list) {
+    const stock = ctx.store[symbol] ??= { symbol };
+    stock.marketCap = positivePrice(marketCap);
+  }
   if (updated) {
     ctx.constituents = list;
     ctx.constituentsUpdatedAt = new Date().toISOString();
@@ -5124,12 +5077,13 @@ async function refreshTop10Constituents(ctx) {
 }
 
 async function refreshData(indexKey) {
-  if (refreshInFlight.has(indexKey)) return;
-  refreshInFlight.add(indexKey);
+  const store = contexts[indexKey].store;
+  if (refreshInFlight.get(indexKey) === store) return;
+  refreshInFlight.set(indexKey, store);
   try {
     return await refreshDataInner(indexKey);
   } finally {
-    refreshInFlight.delete(indexKey);
+    if (refreshInFlight.get(indexKey) === store) refreshInFlight.delete(indexKey);
   }
 }
 
@@ -5162,6 +5116,7 @@ async function refreshDataInner(indexKey) {
   let futuSymbols = new Set();
 
   const openDReady = await isOpenDListening();
+  if (store !== ctx.store) return;
   if (openDReady) {
     if (indexKey === 'top10') {
       const top10Result = await refreshTop10Constituents(ctx);
@@ -5170,6 +5125,7 @@ async function refreshDataInner(indexKey) {
     }
     const sharedRows =
       indexKey === 'top10' ? await fetchFutuQuotes(constituents) : await getFutuQuotesShared();
+    if (store !== ctx.store) return;
     const constituentSymbols = new Set(constituents.map((item) => item.symbol));
     const futuRows = sharedRows
       ? sharedRows.filter((row) => constituentSymbols.has(String(row.symbol || '').toUpperCase()))
@@ -5199,6 +5155,7 @@ async function refreshDataInner(indexKey) {
       if (!futuConnected) error = `新浪行情获取失败：${err.message}`;
       return null;
     });
+    if (store !== ctx.store) return;
     if (quotes) {
       const missingSymbols = [];
       let merged = 0;
@@ -5234,6 +5191,24 @@ async function refreshDataInner(indexKey) {
     }
   }
 
+  // A request may have frozen a partial basket between GIW and the first
+  // quotes for the additions. Rebuild it once when those quotes arrive.
+  if (ctx.pendingQuotes?.size) {
+    const date = currentIndexDate();
+    const snapshot = ctx.indexDays?.get(date)?.snapshot;
+    let rebuild = false;
+    for (const symbol of ctx.pendingQuotes) {
+      const stock = store[symbol];
+      if (!(stock?.regular?.price > 0 || stock?.full?.price > 0)) continue;
+      ctx.pendingQuotes.delete(symbol);
+      if (snapshot && !snapshot.members.some(member => member.symbol === symbol)) rebuild = true;
+    }
+    if (rebuild) {
+      ctx.indexDays.delete(date);
+      invalidateCompositeCaches(indexKey);
+      if (process.env.SOX_SKIP_LISTEN !== '1') scheduleBasketSave();
+    }
+  }
   const missingAfterMerge = constituents
     .filter((item) => {
       const value = store[item.symbol]?.regular?.price;
@@ -5253,7 +5228,7 @@ async function refreshDataInner(indexKey) {
   const status = {
     index: def.key,
     indexLabel: def.label,
-    indexTitle: def.title,
+    indexTitle: indexTitle(def, constituents.length),
     indexEyebrow: def.eyebrow,
     source,
     lastUpdated: nowIso,
@@ -5932,9 +5907,11 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
       days > 5)
   ) {
     loadIndexPreviousCloseCache();
+    const generation = indexCacheGeneration.get(indexKey);
     const history = await getIndexHistoryMap(indexKey, days, options);
     if (options.compositeOnly && !historyMapHasRows(history.rows)) return null;
     const daily = await officialIndexCloses(indexKey);
+    if (generation !== indexCacheGeneration.get(indexKey)) return null;
     const closes = { ...trendCloses(indexKey), ...daily };
     const latest = mostRecentCompletedTradingDate();
     const cached = indexPreviousCloseCache.get(indexKey);
@@ -5974,7 +5951,8 @@ async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
         advances: null,
         declines: null,
         unchanged: null,
-        constituentCount: stats.count,
+        constituentCount: contexts[indexKey].constituents.length,
+        estimatedMemberCount: stats.count,
         week52High: positivePrice(yearRange?.high),
         week52Low: positivePrice(yearRange?.low),
         yearRangeSource: yearRange?.source ?? null,
@@ -6204,6 +6182,7 @@ async function getCanonicalMultiDayPayload(indexKey, period) {
     return cached.payload;
   }
   if (canonicalMultiDayInFlight.has(key)) return canonicalMultiDayInFlight.get(key);
+  const generation = indexCacheGeneration.get(indexKey);
   const task = (async () => {
     let payload = null;
     for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -6215,6 +6194,7 @@ async function getCanonicalMultiDayPayload(indexKey, period) {
               timeoutMs: 20000,
               compositeOnly: true
             });
+      if (generation !== indexCacheGeneration.get(indexKey)) return null;
       if (payload?.rows?.length) break;
       if (attempt < 3) await delay(400 * (attempt + 1));
     }
@@ -6316,7 +6296,7 @@ function scheduleMultiDayUpgrade(indexKey, period, days, cacheKey) {
         );
       }
     } finally {
-      multiDayUpgradeInFlight.delete(cacheKey);
+      if (multiDayUpgradeInFlight.get(cacheKey) === task) multiDayUpgradeInFlight.delete(cacheKey);
     }
   })();
   multiDayUpgradeInFlight.set(cacheKey, task);
@@ -6330,7 +6310,9 @@ async function getHistoricalIndexFallbackPayload(indexKey, period, days = 1) {
       !(dailyIndexCache.get(indexKey)?.expires <= Date.now())) {
     return cached.payload;
   }
+  const generation = indexCacheGeneration.get(indexKey);
   const payload = await buildMultiDayIndexPayload(indexKey, period, days);
+  if (generation !== indexCacheGeneration.get(indexKey)) return null;
   if (payload?.rows?.length) {
     rememberBoundedCache(multiDayPayloadCache, cacheKey, { timestamp: Date.now(), payload }, 24);
   }
@@ -6395,8 +6377,11 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
     return { rows: cached.rows, members: cached.members };
   }
   if (indexHistoryInFlight.has(key)) return indexHistoryInFlight.get(key);
+  const generation = indexCacheGeneration.get(indexKey);
   const members = rankedMembers(contexts[indexKey].constituents, indexWeightsForDate(indexKey), limit);
-  if (!(await isOpenDListening())) return { members, rows: {} };
+  if (!(await isOpenDListening()) || generation !== indexCacheGeneration.get(indexKey)) {
+    return { members, rows: {} };
+  }
   if (indexHistoryInFlight.has(key)) return indexHistoryInFlight.get(key);
   // Share timestamp parsing across symbols and retain only the two fields used.
   const timestamps = new Map();
@@ -6416,7 +6401,7 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
   )
     .then((entries) => {
       const rows = Object.fromEntries(entries);
-      if (historyMapHasRows(rows)) {
+      if (generation === indexCacheGeneration.get(indexKey) && historyMapHasRows(rows)) {
         rememberBoundedCache(
           indexHistoryCache,
           key,
@@ -6427,7 +6412,7 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
       return { rows, members };
     })
     .finally(() => {
-      indexHistoryInFlight.delete(key);
+      if (indexHistoryInFlight.get(key) === task) indexHistoryInFlight.delete(key);
     });
   indexHistoryInFlight.set(key, task);
   return task;
@@ -6994,27 +6979,19 @@ function clearIndexCaches(indexKey) {
   indexGiwFailureUntil.delete(indexKey);
   indexFutuWebFailureUntil.delete(indexKey);
   indexQuoteCache.delete(indexKey);
-  // 昨收只在启动时从磁盘读一次。删掉内存里的值之后，报价失败就会让多日线空掉。
-  for (const key of [...indexMinuteHydrationAttempts.keys()]) {
-    if (key.startsWith(`${indexKey}:`)) indexMinuteHydrationAttempts.delete(key);
-  }
-  for (const key of [...indexSessionSeriesCache.keys()]) {
-    if (key.startsWith(`${indexKey}:`)) indexSessionSeriesCache.delete(key);
-  }
-  for (const key of [...multiDayPayloadCache.keys()]) {
-    if (key.startsWith(`${indexKey}:`)) multiDayPayloadCache.delete(key);
-  }
-  for (const key of [...indexHistoryCache.keys()]) {
-    if (key.startsWith(`${indexKey}:`)) indexHistoryCache.delete(key);
-  }
-  for (const key of [...indexHistoryInFlight.keys()]) {
-    if (key.startsWith(`${indexKey}:`)) indexHistoryInFlight.delete(key);
-  }
-  for (const key of [...multiDayUpgradeInFlight.keys()]) {
-    if (key.startsWith(`${indexKey}:`)) multiDayUpgradeInFlight.delete(key);
-  }
-  for (const key of [...canonicalMultiDayInFlight.keys()]) {
-    if (key.startsWith(`${indexKey}:`)) canonicalMultiDayInFlight.delete(key);
+  invalidateCompositeCaches(indexKey);
+}
+
+// A rebalance invalidates derived curves, never official trends or closes.
+function invalidateCompositeCaches(indexKey) {
+  for (const cache of [
+    indexMinuteHydration, indexMinuteHydrationAttempts, indexSessionSeriesCache,
+    multiDayPayloadCache, indexHistoryCache, indexHistoryInFlight,
+    multiDayUpgradeInFlight, canonicalMultiDayInFlight
+  ]) {
+    for (const key of cache.keys()) {
+      if (key.startsWith(`${indexKey}:`)) cache.delete(key);
+    }
   }
   indexCacheGeneration.set(indexKey, (indexCacheGeneration.get(indexKey) || 0) + 1);
 }
@@ -7071,6 +7048,88 @@ function serveStatic(req, res) {
   });
 }
 
+function dataPayload(requestedIndex, includeRaw = false) {
+  const ctx = contexts[requestedIndex];
+  const officialIndex = Boolean(INDEX_MARKET_SECIDS[requestedIndex]);
+  const selection = officialIndex
+    ? indexWeightSelection(requestedIndex, currentIndexDate())
+    : boardWeights(requestedIndex, ctx.constituents, ctx.store);
+  const { weights } = selection;
+  const constituentCount = ctx.constituents.length;
+  const constituentSource = ctx.constituentSync?.source || '本地名单';
+  const constituentsUpdatedAt = ctx.constituentsUpdatedAt || null;
+  const stocks = ctx.constituents
+    .map((item) => {
+      const raw = ctx.store[item.symbol] || { symbol: item.symbol };
+      const indexWeight = weights[item.symbol] ?? null;
+      return {
+        ...(includeRaw ? raw : {}),
+        symbol: item.symbol,
+        code: item.code || item.symbol,
+        futuCode: item.futuCode || futuCodeForSymbol(item.symbol),
+        cnName: item.cnName,
+        enName: item.enName,
+        updatedAt: raw.updatedAt ?? null,
+        indexWeight,
+        indexWeightPct: indexWeight == null ? null : indexWeight * 100,
+        name: item.name,
+        ...(officialIndex ? { weight: indexWeight } : {}),
+        category:
+          requestedIndex === 'ai'
+            ? item.sector || item.category || 'AI主线'
+            : item.category || raw.category || CATEGORY_BY_SYMBOL[item.symbol] || '其他',
+        prevClose: round(raw.prevClose, 3),
+        marketCap: round(raw.marketCap, 0),
+        marketCapCurrency:
+          raw.marketCapCurrency || (marketForSymbol(item.symbol) === 'HK' ? 'HKD' : 'USD'),
+        market: raw.market || marketForSymbol(item.symbol),
+        ...stockPriceRanges(raw),
+        regular: raw.regular || sessionValue(),
+        pre: raw.pre || sessionValue(),
+        post: raw.post || sessionValue(),
+        overnight: raw.overnight || sessionValue(),
+        full: raw.full || sessionValue(),
+        tradeDate: raw.tradeDate || null,
+        sector: item.sector || null,
+        sectorKey: item.sectorKey || null,
+        public: item.public !== false
+      };
+    })
+    .sort((a, b) =>
+      requestedIndex === 'top10'
+        ? (b.marketCap ?? -Infinity) - (a.marketCap ?? -Infinity)
+        : (b.full?.changePct ?? -Infinity) - (a.full?.changePct ?? -Infinity)
+    );
+  return {
+    ok: true,
+    ...ctx.status,
+    indexTitle: indexTitle(INDEX_DEFS[requestedIndex], constituentCount),
+    constituentCount,
+    totalStocks: constituentCount,
+    constituentsUpdatedAt,
+    constituentsSource: constituentSource,
+    constituentsTradeDate: ctx.constituentSync?.tradeDate || null,
+    constituentsSyncError: ctx.constituentSync?.error || null,
+    indexWeightMeta: {
+      weightSource: selection.weightSource || '已保存的撮合权重',
+      weightDate: selection.weightDate || null,
+      weightedCount: selection.weightedCount ?? constituentCount,
+      constituentSource, constituentsUpdatedAt, constituentCount,
+      lastCheckedAt: ctx.constituentSync?.lastCheckedAt || null
+    },
+    stocks,
+    aiSectors:
+      requestedIndex === 'ai'
+        ? Object.fromEntries(
+            ['pre', 'regular', 'post', 'overnight', 'full'].map((period) => [
+              period,
+              buildAiSectorOverview(period)
+            ])
+          )
+        : null
+  };
+}
+
 let activeHeavyRequests = 0;
 const MAX_HEAVY_REQUESTS = 6;
 
@@ -7088,59 +7147,10 @@ const server = http.createServer(async (req, res) => {
       activeHeavyRequests = Math.max(0, activeHeavyRequests - 1);
     });
   }
-  const requestedIndex = INDEX_DEFS[url.searchParams.get('index') || 'sox']
-    ? (url.searchParams.get('index') || 'sox')
-    : 'sox';
-  const ctx = contexts[requestedIndex];
+  const index = url.searchParams.get('index');
+  const requestedIndex = INDEX_KEYS.includes(index) ? index : 'sox';
   if (url.pathname === '/api/data') {
-    const weights = INDEX_MARKET_SECIDS[requestedIndex] ? indexWeightsForDate(requestedIndex) : null;
-    const stocks = ctx.constituents
-      .map((item) => {
-        const raw = ctx.store[item.symbol] || { symbol: item.symbol };
-        return {
-          symbol: item.symbol,
-          name: item.name,
-          ...(weights ? { weight: weights[item.symbol] } : {}),
-          category:
-            requestedIndex === 'ai'
-              ? item.sector || item.category || 'AI主线'
-              : raw.category || CATEGORY_BY_SYMBOL[item.symbol] || '其他',
-          prevClose: round(raw.prevClose, 3),
-          marketCap: round(raw.marketCap, 0),
-          marketCapCurrency:
-            raw.marketCapCurrency || (marketForSymbol(item.symbol) === 'HK' ? 'HKD' : 'USD'),
-          market: raw.market || marketForSymbol(item.symbol),
-          ...stockPriceRanges(raw),
-          regular: raw.regular || sessionValue(),
-          pre: raw.pre || sessionValue(),
-          post: raw.post || sessionValue(),
-          overnight: raw.overnight || sessionValue(),
-          full: raw.full || sessionValue(),
-          tradeDate: raw.tradeDate || null,
-          sector: item.sector || null,
-          sectorKey: item.sectorKey || null,
-          public: item.public !== false
-        };
-      })
-      .sort((a, b) =>
-        requestedIndex === 'top10'
-          ? (b.marketCap ?? -Infinity) - (a.marketCap ?? -Infinity)
-          : (b.full?.changePct ?? -Infinity) - (a.full?.changePct ?? -Infinity)
-      );
-    sendJson(res, {
-      ok: true,
-      ...ctx.status,
-      stocks,
-      aiSectors:
-        requestedIndex === 'ai'
-          ? Object.fromEntries(
-              ['pre', 'regular', 'post', 'overnight', 'full'].map((period) => [
-                period,
-                buildAiSectorOverview(period)
-              ])
-            )
-          : null
-    });
+    sendJson(res, dataPayload(requestedIndex));
     return;
   }
   if (url.pathname === '/api/kline') {
@@ -7352,13 +7362,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const raw = quoteContext.store[symbol] || { symbol };
+    const item = quoteContext.constituents.find(member => member.symbol === symbol);
     sendJson(res, {
       ok: true,
       ...quoteContext.status,
       stock: {
         symbol,
-        name: quoteContext.constituents.find((item) => item.symbol === symbol)?.name || symbol,
-        category: raw.category || CATEGORY_BY_SYMBOL[symbol] || '其他',
+        name: item.name || symbol,
+        category: item.category || raw.category || CATEGORY_BY_SYMBOL[symbol] || '其他',
         prevClose: round(raw.prevClose, 3),
         marketCap: round(raw.marketCap, 0),
         marketCapCurrency:
@@ -7894,12 +7905,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/refresh') {
     try {
       await refreshData(requestedIndex);
-      const stocks = ctx.constituents.map((item) => ({
-        ...ctx.store[item.symbol],
-        ...stockPriceRanges(ctx.store[item.symbol] || {}),
-        symbol: item.symbol
-      }));
-      sendJson(res, { ok: true, ...ctx.status, stocks });
+      sendJson(res, dataPayload(requestedIndex, true));
     } catch (err) {
       sendJson(res, { ok: false, error: err.message }, 500);
     }
@@ -7918,27 +7924,21 @@ async function start() {
   initContexts();
   minutePersistTimestamp = 0;
   persistMinuteSnapshots();
-  await Promise.all(INDEX_KEYS.map((key) => refreshData(key)));
+  for (const key of INDEX_KEYS) {
+    refreshData(key).catch(err => console.error(`${key} 初始行情刷新失败。`, err.message));
+  }
   for (const key of Object.keys(INDEX_MARKET_SECIDS)) officialIndexCloses(key).catch(console.error);
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`SOX / NDX 看板已启动：http://0.0.0.0:${PORT}`);
   });
-  const syncAndRefreshConstituents = () =>
-    syncIndexConstituents()
-      .then((changedKeys) =>
-        Promise.all(
-          changedKeys.map((key) =>
-            refreshData(key).catch((err) => {
-              console.error(`${key} 成分股切换后刷新失败。`, err.message);
-            })
-          )
-        )
-      )
-      .catch((err) => {
-        console.error('成分股定时同步失败。', err.message);
-      });
-  setTimeout(syncAndRefreshConstituents, 1500);
-  setInterval(syncAndRefreshConstituents, INDEX_CONSTITUENT_SYNC_MS).unref();
+  let lastSyncAt = Date.now();
+  syncAndRefreshConstituents();
+  setInterval(() => {
+    const now = Date.now();
+    if (!syncDue(lastSyncAt, now)) return;
+    lastSyncAt = now;
+    syncAndRefreshConstituents();
+  }, 60000).unref();
   const lastRefreshAt = new Map();
   setInterval(() => {
     const target = refreshTargetMs(getSession(getEtParts(new Date())));
@@ -7986,6 +7986,11 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     __historyPool: futuHistoryPool,
     restoreDailyBaskets,
     readOfficialWeights,
+    buildContext,
+    syncDue,
+    getFutuQuotesShared,
+    __quotePool: futuQuotePool,
+    __klinePool: futuKlinePool,
     syncIndexConstituent,
     estimatePeriodPrice,
     calibratedIndexRows,
@@ -8022,6 +8027,7 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     __aiHistoryCache: aiHistoryCache,
     __klineCache: klineCache,
     __setContexts(value) {
+      futuQuoteCache = {};
       contexts = value;
     },
     __resetMinuteSnapshotState() {

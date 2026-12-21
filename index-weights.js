@@ -39,13 +39,14 @@ function officialWeight(row) {
   return /^(?:\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : NaN;
 }
 
-function validatedWeights(rows, members) {
+function validatedWeights(rows, members, tolerancePct = 1) {
   if (rows.length !== members.length || !rows.every(row => positive(row.weight))) return null;
   const symbols = new Set(rows.map(row => row.symbol));
   if (symbols.size !== members.length || members.some(m => !symbols.has(m.symbol))) return null;
   const total = sum(rows);
   // GIW can return fractions, percentages, or a names-only/limited response.
-  if (Math.abs(total - 1) > 0.01 && Math.abs(total - 100) > 1) return null;
+  if (Math.abs(total - 1) * 100 > tolerancePct + 1e-9 &&
+      Math.abs(total - 100) > tolerancePct + 1e-9) return null;
   if (rows.every(row => row.weight === rows[0].weight)) return null;
   return normalized(rows);
 }
@@ -133,6 +134,17 @@ function modifiedWeights(key, members, store, fallback = fallbackWeights(key, me
   return stocks && normalized(stocks);
 }
 
+function boardWeights(key, members, store) {
+  const rows = members.filter(item => item.public !== false).map(({ symbol }) => ({
+    symbol, weight: key === 'ai' ? 1 : store[symbol]?.marketCap
+  })).filter(row => positive(row.weight));
+  return {
+    weights: normalized(rows),
+    weightSource: key === 'ai' ? 'AI 主线等权' : '前十五已知总市值',
+    weightedCount: rows.length
+  };
+}
+
 function rankedMembers(members, weights, limit) {
   return members.filter(m => m.public !== false && weights[m.symbol] > 0)
     .sort((a, b) => weights[b.symbol] - weights[a.symbol])
@@ -145,5 +157,5 @@ function weightCoverage(weights, members) {
 }
 
 module.exports = {
-  lastSeedDate, fallbackWeights, officialWeight, validatedWeights, modifiedWeights, rankedMembers, weightCoverage
+  lastSeedDate, fallbackWeights, officialWeight, validatedWeights, modifiedWeights, boardWeights, rankedMembers, weightCoverage
 };
