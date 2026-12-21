@@ -4,13 +4,12 @@
 
 ## 功能
 
-- 费城半导体指数 SOX：30 只成分股
-- 纳斯达克100指数 NDX：101 只成分股
+- 费城半导体指数 SOX、纳斯达克 100 指数 NDX 和 AI 主线
 - 全美股实时总市值前十五
 - 盘前、盘中、盘后、夜盘、全天分时段排序
 - 活跃时段约 1 秒刷新，休市自动降频
 - 指数与个股分钟走势、VWAP、高低点、市值和板块分类
-- SOX / NDX 成分股每 6 小时自动同步
+- SOX / NDX 自动同步成分股与开盘权重，四个榜单支持按占比排序
 - 微信小程序：`wechat-miniprogram/`
 - 品牌头像：`brand/zero-point-wave-avatar.png`
 
@@ -22,11 +21,27 @@
 - PM2：开机自动启动 `sox-dashboard`
 - Python 脚本：富途取数及主进程异常时的独立回退
 
-## 网站端 SOX / NDX 权重
+## 网站端成分股与占比
 
-`/api/data?index=sox` 和 `/api/data?index=ndx` 的 `stocks[].weight` 是全指数份额，合计为 1。指数本身的分时和收盘数据仍优先使用官方行情。需要合成时，按以下顺序选取权重。
+`/api/data?index=sox|ndx|ai|top10` 和手动刷新接口在 `stocks[]` 中提供 `indexWeight`（份额，0 到 1）与 `indexWeightPct`（百分数，0 到 100）。保留时间字段和 SOX / NDX 的 `weight`。接口不提前舍入，页面按原始值排序并显示两位小数，逐项显示值之和可能因舍入略偏离 100%。
 
-1. 后台每 6 小时同步 Nasdaq Global Index Watch 开盘权重。每次请求限时 1.8 秒，失败后沿用可用缓存。只有名单匹配、所有权重为正且合计接近 1 或 100 的完整表才会替换权重缓存。按交易日保留 24 份，使用不晚于目标日期且不超过 7 个自然日的最近一份。
+- SOX 和 NDX 使用与指数撮合相同的全指数权重。官方权重不可用时标明估算。
+- AI 主线在公开成分股中等权分配。
+- 市值前十五按本榜单中有效美元市值之和计算。没有有效市值的股票两项均为 `null`，页面显示 `--`，升降序均排在最后。
+
+`indexWeightMeta` 返回权重来源 `weightSource`、官方权重交易日 `weightDate`、名单来源 `constituentSource`、名单最近同步时间 `constituentsUpdatedAt`、最近检查时间 `lastCheckedAt`、成分数 `constituentCount` 与实际参与计算的数量 `weightedCount`。最近一次同步错误见顶层 `constituentsSyncError`。
+
+### SOX / NDX 自动同步
+
+启动时读取 `data/sox_official_weights.json` 和 `data/ndx_official_weights.json`，兼容旧权重缓存。服务在后台立即请求 Nasdaq Global Index Watch 的 `WeightingData` 开盘表（SOD）。通常每 4 小时检查一次，美东交易日 09:00 至 10:00 每 15 分钟检查一次，每次请求限时 1.8 秒。
+
+仅接受代码唯一、公司名完整、权重均为正且合计接近 100% 的表。SOX 允许 25 到 35 只，NDX 允许 95 到 108 只，同时检查与当前名单的重合数和接口返回的总条数。异常时沿用上次有效数据，每个指数每 15 分钟最多告警一次。名单和权重在同一个文件中原子替换。静态文件保留中文名称和行业等展示信息，新增股票采用官方英文名和 `US.<代码>`。调仓时立即刷新富途行情并清理受影响的合成曲线缓存，保留官方分时与收盘价。
+
+### SOX / NDX 权重来源
+
+指数分时和收盘数据优先使用官方行情。需要合成时，按以下顺序选取权重。
+
+1. 使用不晚于目标日期且不超过 7 个自然日的最近一份 GIW 开盘权重。每个指数最多保留与当前名单匹配的 24 个交易日。
 2. 使用富途行情或本地快照中的 `marketCap` 估算修正市值权重。有效市值覆盖至少 90% 的静态权重时，用已知市值和对应份额估算少量缺失值。SOX 按排名执行 12%、10%、8% 和其余各 4% 的上限，按比例重新分配超额。TSM 的全球市值用跟踪基金的份额限制，降低存托凭证口径差异。NDX 先按公司检查单一公司 24% 和大于 4.5% 的公司合计 48% 两道门槛，触发时分别调整到 20% 和 40%。Alphabet 总市值只计一次，再按静态比例拆回 GOOGL 和 GOOG。证券层面应用年度 15% / 14% 和前五合计 40% / 38.5% 规则。估算缺少官方调整股数及完整的调仓历史，与实际每日权重会有偏差。
 3. 市值不足时使用 `index-weights.json`。历史回放有对应的归档时，优先于当前市值选用交易日前最近的跟踪基金持仓。早于全部归档时用最早一份。新增股票暂用被替换股票的份额。跟踪基金持仓只作近似，不能当作 Nasdaq 官方发布的指数权重。
 
@@ -37,9 +52,9 @@
 - [2026-12-11](https://github.com/daggerok/Invesco/tree/7787e0866c2834529930e86435e29c1b36d7a1c7/api/invesco/funds)
 - [2026-12-17](https://github.com/daggerok/Invesco/tree/413848be46731765f30ccd22ffd61c893b3b35d1/api/invesco/funds)
 
-每个美股交易日从前一晚夜盘开始。快照和限流历史请求共用当日全指数权重，各自按首批有效成员锁定篮子。每只股票的收益率乘以它在篮子中的归一化权重，再求和。尚未报价时按基准价计，之后缺分钟沿用上一笔。盘后改用当日常规盘收盘价为基准。日篮子的成员和权重随分时快照保存，盘中收到的新权重不会重写当天曲线。多日请求按权重优先取最多 12 只，`estimatedCoverage` 代表右端交易日实际篮子占全指数的份额，`estimatedCoverageByDate` 给出各日覆盖率。
+每个美股交易日从前一晚夜盘开始。快照和限流历史请求共用当日全指数权重，各自按首批有效成员锁定篮子。每只股票的收益率乘以它在篮子中的归一化权重，再求和。尚未报价时按基准价计，之后缺分钟沿用上一笔。盘后改用当日常规盘收盘价为基准。日篮子的成员和权重随分时快照保存。调仓或官方开盘权重更新时重建受影响的篮子。多日请求按权重优先取最多 12 只，`estimatedCoverage` 代表右端交易日实际篮子占全指数的份额，`estimatedCoverageByDate` 给出各日覆盖率。
 
-运行 `node test/index-weights.js` 可检查权重、缓存、接口和历史跟踪误差。回放使用仓库内 2026-11-27 的分钟数据，仅用前一交易日指数收盘作基准，无目标日收盘校准。对相同股票和分钟比较等权、加权曲线与指数分时的平均绝对误差。样本只覆盖该日的一小段盘中行情。
+运行 `node test/index-constituents.js` 检查调仓、快照恢复与异常响应，运行 `node test/weight-column.js` 检查四个榜单的接口、格式和排序。运行 `node test/index-weights.js` 可检查权重、缓存、接口和历史跟踪误差。回放使用仓库内 2026-11-27 的分钟数据，仅用前一交易日指数收盘作基准，无目标日收盘校准。对相同股票和分钟比较等权、加权曲线与指数分时的平均绝对误差。样本只覆盖该日的一小段盘中行情。
 
 ## 网站端指数分时和日收盘价
 
@@ -56,6 +71,8 @@
 ```powershell
 node --check server.js
 node --check index-closes.js
+node --check index-constituents.js
+node --check index-weights.js
 node --check public/app.js
 node server.js
 ```
@@ -68,7 +85,7 @@ node server.js
 - `wechat-miniprogram/`：当前正式微信小程序源码
 - `deploy/`：云服务器、Nginx、OpenD 和部署文档
 - `data/`：行情快照缓存
-- `constituents.json`、`ndx_constituents.json`、`top10_constituents.json`：当前指数名单
+- `constituents.json`、`ndx_constituents.json` 提供基础名单和展示信息，`top10_constituents.json` 与 `ai_main_constituents.json` 保存市值榜和 AI 主线名单
 
 ## 桌面入口
 

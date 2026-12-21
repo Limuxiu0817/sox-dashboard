@@ -29,6 +29,7 @@ const state = {
   periodSortKey: null,
   marketCapAsc: false,
   periodAsc: false,
+  weightSort: null,
   indexKey: 'sox',
   indexMultiDay: false,
   indexDays: 3,
@@ -134,6 +135,8 @@ const els = {
   phoneListTitle: document.getElementById('phoneListTitle'),
   phoneListSubtitle: document.getElementById('phoneListSubtitle'),
   phoneStockCount: document.getElementById('phoneStockCount'),
+  phoneWeightSort: document.getElementById('phoneWeightSort'),
+  weightLabel: document.getElementById('weightLabel'),
   phoneRefreshButton: document.getElementById('phoneRefreshButton'),
   summaryPrevClose: document.getElementById('summaryPrevClose'),
   summaryMarketCap: document.getElementById('summaryMarketCap'),
@@ -146,6 +149,10 @@ const els = {
 function formatPrice(value) {
   if (value === null || value === undefined) return '--';
   return Number(value).toFixed(2);
+}
+
+function formatWeight(value) {
+  return Number.isFinite(value) ? `${value.toFixed(2)}%` : '--';
 }
 
 function formatPct(value) {
@@ -297,6 +304,14 @@ function compareBy(key) {
   };
 }
 
+function compareWeight(a, b) {
+  const x = a.indexWeightPct;
+  const y = b.indexWeightPct;
+  if (!Number.isFinite(x)) return Number.isFinite(y) ? 1 : 0;
+  if (!Number.isFinite(y)) return -1;
+  return state.weightSort === 'asc' ? x - y : y - x;
+}
+
 function compareMarketCap(a, b) {
   const av = a.marketCap;
   const bv = b.marketCap;
@@ -343,7 +358,7 @@ function createRow(symbol) {
   liveValue.className = 'live-value';
   cells.price.append(liveLabel, liveValue);
   cells.liveValue = liveValue;
-  cells.time = makeCell('time-col');
+  cells.weight = makeCell('weight-col');
   return { tr, cells };
 }
 
@@ -406,9 +421,8 @@ function renderTable() {
   state.animateNextRender = false;
   els.tableBody.querySelectorAll('tr:not([data-symbol])').forEach((node) => node.remove());
 
-  const sorted = [...stocks].sort(
-    state.sortKey === 'marketCap' ? compareMarketCap : compareBy(state.sortKey)
-  );
+  const compare = state.sortKey === 'marketCap' ? compareMarketCap : compareBy(state.sortKey);
+  const sorted = [...stocks].sort(state.weightSort ? compareWeight : compare);
 
   const entries = sorted.map((stock, index) => {
     let entry = state.rowMap.get(stock.symbol);
@@ -430,7 +444,7 @@ function renderTable() {
     entry.cells.mcap.title =
       stock.marketCapCurrency === 'HKD' ? '港元市值' : stock.marketCapCurrency === 'USD' ? '美元市值' : '';
     PERIOD_KEYS.forEach((key) => {
-      updateMetric(entry.cells.periods[key], stock[key], key === state.sortKey);
+      updateMetric(entry.cells.periods[key], stock[key], !state.weightSort && key === state.sortKey);
     });
     const quote = stock[indexChartPeriodKey()];
     const price = [quote?.price, stock.full?.price, stock.regular?.price]
@@ -438,11 +452,8 @@ function renderTable() {
     setFigure(entry.cells.liveValue, formatPrice(price));
     const displayedChange = quote?.changePct;
     entry.cells.price.className = `price-col live-${metricClass(displayedChange)}`;
-    const timeLabel =
-      state.sortKey === 'marketCap'
-        ? stock.full?.label || '--'
-        : stock[state.sortKey]?.label || stock.full?.label || '--';
-    setText(entry.cells.time, timeLabel);
+    setFigure(entry.cells.weight, formatWeight(stock.indexWeightPct));
+    entry.cells.weight.classList.toggle('sorted', Boolean(state.weightSort));
     return { entry, symbol: stock.symbol };
   });
 
@@ -644,7 +655,7 @@ function resetIndexChart(message) {
   setFigure(els.indexChartAdvances, '--');
   setFigure(els.indexChartDeclines, '--');
   setFigure(els.indexChartUnchanged, '--');
-  setFigure(els.indexChartConstituents, '--');
+  setFigure(els.indexChartConstituents, formatInteger(state.data?.constituentCount));
   els.indexChartSource.textContent = message || '正在读取指数分时';
   els.indexChartStart.textContent = '--:--';
   els.indexChartEnd.textContent = '--:--';
@@ -744,7 +755,7 @@ function updateIndexOverview(payload) {
   setFigure(els.indexChartAdvances, formatInteger(payload.advances));
   setFigure(els.indexChartDeclines, formatInteger(payload.declines));
   setFigure(els.indexChartUnchanged, formatInteger(payload.unchanged));
-  setFigure(els.indexChartConstituents, formatInteger(payload.constituentCount));
+  setFigure(els.indexChartConstituents, formatInteger(state.data?.constituentCount ?? payload.constituentCount));
   renderAiSectorLegend(payload);
   if (payload.bounds) {
     els.indexChartStart.textContent = formatIndexTime(payload.bounds.start);
@@ -1717,6 +1728,7 @@ function renderStatus() {
   const { data } = state;
   if (!data) return;
   els.eyebrow.textContent = data.indexEyebrow || '--';
+  setFigure(els.indexChartConstituents, formatInteger(data.constituentCount));
   if (els.pageTitle) els.pageTitle.textContent = data.indexTitle || '--';
   els.sourceName.textContent = data.source || '--';
   els.sourceDot.className = 'source-dot';
@@ -1795,17 +1807,27 @@ function renderSegments() {
     'sort-asc',
     state.sortKey === 'marketCap' ? Boolean(state.marketCapAsc) : Boolean(state.periodAsc)
   );
+  const meta = state.data?.indexWeightMeta;
+  const estimated = meta?.weightSource?.includes('估算');
+  const label = top10Mode ? '市值占比' : estimated ? '指数占比（估）' : '指数占比';
+  const source = top10Mode
+    ? '按前十五中已知市值之和计算，缺失不计入'
+    : [meta?.weightSource, meta?.weightDate].filter(Boolean).join(' · ');
+  setText(els.weightLabel, label);
+  els.weightLabel.closest('th').title = source;
+  const arrow = state.weightSort === 'asc' ? '↑' : state.weightSort ? '↓' : '↕';
+  setText(els.phoneWeightSort, `${estimated ? '估算占比' : label} ${arrow}`);
+  els.phoneWeightSort.title = source;
+  els.phoneWeightSort.classList.toggle('active', Boolean(state.weightSort));
+  const activeKey = state.weightSort ? 'indexWeight' : state.sortKey;
   els.table.querySelectorAll('th.sortable').forEach((th) => {
-    th.classList.toggle('locked', top10Mode && th.dataset.sort !== 'marketCap');
-    th.classList.toggle('active', th.dataset.sort === state.sortKey);
-    th.dataset.dir =
-      th.dataset.sort === 'marketCap'
-        ? state.marketCapAsc
-          ? 'asc'
-          : 'desc'
-        : state.periodAsc
-          ? 'asc'
-          : 'desc';
+    const key = th.dataset.sort;
+    const active = key === activeKey;
+    th.classList.toggle('locked', top10Mode && !['marketCap', 'indexWeight'].includes(key));
+    th.classList.toggle('active', active);
+    const asc = key === 'marketCap' ? state.marketCapAsc : state.periodAsc;
+    th.dataset.dir = key === 'indexWeight' ? state.weightSort || 'desc' : asc ? 'asc' : 'desc';
+    th.setAttribute('aria-sort', !active ? 'none' : th.dataset.dir === 'asc' ? 'ascending' : 'descending');
   });
 }
 
@@ -1883,13 +1905,13 @@ function renderAiSectorPanel() {
 const PHONE_PAGES = {
   sox: {
     kicker: 'ZERO POINT WAVE · DATA TRACE',
-    title: '费城半导体 · 30 只成分股',
+    title: '费城半导体',
     subtitle: '分时轨迹 · 成分股变化记录',
     listTitle: '成分股排序'
   },
   ndx: {
     kicker: 'ZERO POINT WAVE · DATA TRACE',
-    title: '纳斯达克100 · 101 只成分股',
+    title: '纳斯达克100',
     subtitle: '分时轨迹 · 成分股变化记录',
     listTitle: '成分股排序'
   },
@@ -1908,6 +1930,10 @@ const PHONE_PAGES = {
 };
 
 function phoneListSubtitle() {
+  if (state.weightSort) {
+    const direction = state.weightSort === 'asc' ? '从低到高' : '从高到低';
+    return `${state.indexKey === 'top10' ? '市值占比' : '指数占比'}${direction}`;
+  }
   if (state.indexKey === 'top10' || state.sortKey === 'marketCap') return '按总市值从高到低';
   const period = PERIOD_NAMES[state.sortKey] || '盘中';
   if (state.indexKey === 'ai') return `自建等权 · ${period}涨跌幅`;
@@ -1920,7 +1946,12 @@ function renderPhoneChrome() {
   if (els.phoneTitle) els.phoneTitle.textContent = state.data?.indexTitle || page.title;
   if (els.phoneSubtitle) els.phoneSubtitle.textContent = page.subtitle;
   if (els.phoneListTitle) els.phoneListTitle.textContent = page.listTitle;
-  if (els.phoneListSubtitle) els.phoneListSubtitle.textContent = phoneListSubtitle();
+  if (els.phoneListSubtitle) {
+    const meta = state.data?.indexWeightMeta;
+    const partial = state.indexKey === 'top10' && meta?.weightedCount < meta?.constituentCount;
+    els.phoneListSubtitle.textContent = partial
+      ? `按已知市值计算（${meta.weightedCount} 只）` : phoneListSubtitle();
+  }
   const count = state.data?.stocks?.length;
   if (els.phoneStockCount) els.phoneStockCount.textContent = Number.isFinite(count) ? `${count} 只` : '';
   if (!state.data) return;
@@ -1954,6 +1985,18 @@ async function load(force = false) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     if (state.indexKey !== requestedIndex) return;
+    const previous = state.data?.indexWeightMeta;
+    const next = data.indexWeightMeta;
+    const revised = previous && next && (previous.constituentsUpdatedAt !== next.constituentsUpdatedAt ||
+      previous.weightSource !== next.weightSource);
+    if (revised) {
+      for (const key of state.indexChartCache.keys()) {
+        if (key.startsWith(`${requestedIndex}:`)) state.indexChartCache.delete(key);
+      }
+    }
+    if (state.modalStockSymbol && !data.stocks.some(stock => stock.symbol === state.modalStockSymbol)) {
+      closeStockModal();
+    }
     state.data = data;
     state.dataCache.set(requestedIndex, data);
     if (state.indexKey === 'top10') {
@@ -1967,7 +2010,7 @@ async function load(force = false) {
     render();
     if (
       state.indexKey !== 'top10' &&
-      (Date.now() - state.lastIndexChartRefresh > CHART_REFRESH_MS || force)
+      (revised || Date.now() - state.lastIndexChartRefresh > CHART_REFRESH_MS || force)
     ) {
       loadIndexChart(force);
     }
@@ -2025,6 +2068,7 @@ els.indexTabs.addEventListener('click', async (event) => {
   if (!button || button.dataset.index === state.indexKey) return;
   if (PERIOD_KEYS.includes(state.sortKey)) state.periodSortKey = state.sortKey;
   state.indexKey = button.dataset.index;
+  state.weightSort = null;
   if (state.indexKey === 'top10') {
     state.sortKey = 'marketCap';
     state.marketCapAsc = false;
@@ -2059,6 +2103,7 @@ function selectDaySpan(days) {
   if (nextDays <= 1) {
     if (!state.indexMultiDay) return;
     state.indexMultiDay = false;
+    state.weightSort = null;
     state.sortKey =
       state.periodSortKey && PERIOD_KEYS.includes(state.periodSortKey)
         ? state.periodSortKey
@@ -2073,6 +2118,7 @@ function selectDaySpan(days) {
   if (!state.indexMultiDay) {
     if (PERIOD_KEYS.includes(state.sortKey)) state.periodSortKey = state.sortKey;
     state.indexMultiDay = true;
+    state.weightSort = null;
     state.sortKey = indexChartPeriodKey();
     state.periodAsc = false;
     state.marketCapAsc = false;
@@ -2101,56 +2147,34 @@ els.dayTabs.addEventListener('click', (event) => {
   selectDaySpan(button.dataset.days);
 });
 
-els.segments.addEventListener('click', (event) => {
-  if (state.indexKey === 'top10') return;
-  const button = event.target.closest('.segment');
-  if (!button || !button.dataset.sort) return;
-  const previousChartPeriod = indexChartPeriodKey();
-  if (button.dataset.sort === 'marketCap') {
-    if (state.sortKey === 'marketCap') {
-      state.marketCapAsc = !state.marketCapAsc;
-    } else {
-      if (PERIOD_KEYS.includes(state.sortKey)) state.periodSortKey = state.sortKey;
-      state.sortKey = 'marketCap';
-      state.marketCapAsc = false;
-      state.periodAsc = false;
-    }
-    state.animateNextRender = true;
-    render();
+// Weight changes the row order only. Keep the selected chart period and the
+// phone's price/change (or market cap) visible while sorting.
+function changeSort(key) {
+  if (key === 'indexWeight') {
+    state.weightSort = state.weightSort === 'desc' ? 'asc' : 'desc';
+  } else {
+    if (!SORT_KEYS.includes(key) || (state.indexKey === 'top10' && key !== 'marketCap')) return;
+    const previousChartPeriod = indexChartPeriodKey();
+    const toggle = !state.weightSort && state.sortKey === key && state.indexKey !== 'top10';
+    state.weightSort = null;
+    state.marketCapAsc = toggle && key === 'marketCap' && !state.marketCapAsc;
+    state.periodAsc = toggle && key !== 'marketCap' && !state.periodAsc;
+    state.sortKey = key;
+    if (PERIOD_KEYS.includes(key)) state.periodSortKey = key;
     if (indexChartPeriodKey() !== previousChartPeriod) loadIndexChart();
-    return;
-  }
-  if (button.dataset.sort === state.sortKey && state.sortKey !== 'marketCap') {
-    state.periodAsc = !state.periodAsc;
-  } else {
-    state.sortKey = button.dataset.sort;
-    state.periodSortKey = button.dataset.sort;
-    state.marketCapAsc = false;
-    state.periodAsc = false;
   }
   state.animateNextRender = true;
   render();
-  if (indexChartPeriodKey() !== previousChartPeriod) loadIndexChart();
-});
+}
 
+els.phoneWeightSort.addEventListener('click', () => changeSort('indexWeight'));
+els.segments.addEventListener('click', (event) => {
+  const button = event.target.closest('.segment');
+  if (button) changeSort(button.dataset.sort);
+});
 els.table.addEventListener('click', (event) => {
-  if (state.indexKey === 'top10') return;
   const th = event.target.closest('th.sortable');
-  if (!th) return;
-  const previousChartPeriod = indexChartPeriodKey();
-  if (th.dataset.sort === 'marketCap' && state.sortKey === 'marketCap') {
-    state.marketCapAsc = !state.marketCapAsc;
-  } else if (th.dataset.sort === state.sortKey && th.dataset.sort !== 'marketCap') {
-    state.periodAsc = !state.periodAsc;
-  } else {
-    state.sortKey = th.dataset.sort;
-    if (PERIOD_KEYS.includes(th.dataset.sort)) state.periodSortKey = th.dataset.sort;
-    state.marketCapAsc = false;
-    state.periodAsc = false;
-  }
-  state.animateNextRender = true;
-  render();
-  if (indexChartPeriodKey() !== previousChartPeriod) loadIndexChart();
+  if (th) changeSort(th.dataset.sort);
 });
 
 if (els.phoneRefreshButton) {
