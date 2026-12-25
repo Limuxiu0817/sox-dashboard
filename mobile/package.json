@@ -8,7 +8,8 @@
     "dev": "vite --host 0.0.0.0 --port 4173",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
-    "test": "node --import tsx --test test/normalize.test.ts test/replay.test.ts test/contribution.test.ts test/alerts.test.ts test/heatmap-brief.test.ts test/scrubber.test.ts test/candles.test.ts",
+    "preview:server": "node preview-server.mjs",
+    "test": "node --import tsx --test test/normalize.test.ts test/replay.test.ts test/contribution.test.ts test/alerts.test.ts test/heatmap-brief.test.ts test/scrubber.test.ts test/candles.test.ts test/preview-server.test.ts",
     "cap:sync": "npx cap sync android",
     "android:apk": "powershell -ExecutionPolicy Bypass -File scripts/build-apk.ps1"
   },

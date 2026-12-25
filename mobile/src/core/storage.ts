@@ -1,3 +1,4 @@
+import { defaultApiBase } from './runtime';
 import type { AlertEvent, AlertRule, AppSettings, WatchItem } from './types';
 import { DEFAULT_SETTINGS } from './types';
 
@@ -23,7 +24,11 @@ function writeJson(key: string, value: unknown) {
 }
 
 export function loadSettings(): AppSettings {
-  return { ...DEFAULT_SETTINGS, ...readJson<Partial<AppSettings>>(KEYS.settings, {}) };
+  return {
+    ...DEFAULT_SETTINGS,
+    apiBase: defaultApiBase(),
+    ...readJson<Partial<AppSettings>>(KEYS.settings, {})
+  };
 }
 
 export function saveSettings(settings: AppSettings) {

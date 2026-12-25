@@ -663,7 +663,7 @@ export function mountApp(root: HTMLElement) {
         <div class="settings-card">
           <div class="section-title"><h2>本地设置</h2></div>
           <label>数据源地址</label>
-          <input id="apiBase" value="${state.settings.apiBase}" />
+          <input id="apiBase" value="${state.settings.apiBase}" placeholder="浏览器预览默认同源 /api，APK 默认 https://limuxiu.xyz" />
           <label>涨跌颜色</label>
           <select id="colorMode">
             <option value="green-up" ${state.settings.colorMode === 'green-up' ? 'selected' : ''}>绿涨红跌（网站默认）</option>

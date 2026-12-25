@@ -1,13 +1,20 @@
 import { normalizeBoardPayload, normalizeIndexKline, normalizeStockKline } from './normalize';
 import type { BoardPayload, IndexKey, IndexKlinePayload, PeriodKey, StockKlinePayload } from './types';
+import { defaultApiBase, isNativeRuntime } from './runtime';
 import { DEFAULT_API_BASE } from './types';
 
-function joinUrl(base: string, path: string): string {
-  return `${base.replace(/\/+$/, '')}${path}`;
+function resolveBase(base: string | null | undefined): string {
+  if (base === '') return '';
+  return String(base || defaultApiBase()).replace(/\/+$/, '');
 }
 
-async function getJson(base: string, path: string): Promise<unknown> {
-  const response = await fetch(joinUrl(base || DEFAULT_API_BASE, path), { cache: 'no-store' });
+function joinUrl(base: string, path: string): string {
+  const root = resolveBase(base);
+  return root ? `${root}${path}` : path;
+}
+
+async function requestJson(base: string, path: string): Promise<unknown> {
+  const response = await fetch(joinUrl(base, path), { cache: 'no-store' });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error =
@@ -17,6 +24,17 @@ async function getJson(base: string, path: string): Promise<unknown> {
     throw new Error(error);
   }
   return payload;
+}
+
+async function getJson(base: string, path: string): Promise<unknown> {
+  try {
+    return await requestJson(base, path);
+  } catch (err) {
+    if (base === '' && typeof window !== 'undefined' && !isNativeRuntime()) {
+      return requestJson(DEFAULT_API_BASE, path);
+    }
+    throw err;
+  }
 }
 
 export async function fetchBoard(base: string, index: IndexKey): Promise<BoardPayload> {

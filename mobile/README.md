@@ -4,7 +4,7 @@
 
 默认口径与网站一致：
 
-- 数据源：`https://limuxiu.xyz`（可在简报页本地设置里改）
+- 数据源：Android APK 直连 `https://limuxiu.xyz`；浏览器预览默认走同源 `/api`，由 `preview-server.mjs` 只读转发。线上接口目前带 `Access-Control-Allow-Origin: *`，同源失败时网页会回退直连。
 - 四个榜单：SOX / NDX / AI 主线 / 市值前十五
 - 休市且默认「全天」时，主值使用官方收盘价 `regularClose`，涨跌相对 `regularPreClose`
 - 休市状态胶囊统一显示 `回放 MM/DD`，没有日期时显示 `休市回放`
@@ -28,6 +28,16 @@ npm run dev
 ```
 
 浏览器打开 `http://127.0.0.1:4173`。可用查询参数直达页面：`?tab=heat`、`?tab=contrib`、`?tab=alerts`、`?tab=brief`、`?landscape=1`。
+
+同源预览（推荐手机扫码前的本地验证）：
+
+```powershell
+cd mobile
+npm run build
+npm run preview:server
+```
+
+打开 `http://127.0.0.1:4180`。该服务托管 `dist/`，并把 `GET /api/*` 只读转发到 `https://limuxiu.xyz/api/*`。
 
 ## 构建 Android APK
 
