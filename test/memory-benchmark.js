@@ -103,6 +103,10 @@ function syntheticHistory(symbols, days = 12) {
 
 async function runChild() {
   process.env.SOX_SKIP_LISTEN = '1';
+  // Fixture dates end on 2026-12-18; freeze the clock so the budget check
+  // does not depend on the calendar day the benchmark is run.
+  const realNow = Date.now;
+  Date.now = () => Date.parse('2026-12-19T15:00:00Z');
   const snapshotFile = process.env.MINUTE_SNAPSHOT_FILE;
   let peak = rssMb();
   const timer = setInterval(() => {
@@ -142,7 +146,6 @@ async function runChild() {
   // Keep both expanded baskets resident alongside the streamed snapshot.
   const baskets = {};
   const end = Date.parse('2026-12-19T01:00:00Z');
-  const realNow = Date.now;
   Date.now = () => end;
   for (const index of ['sox', 'ndx']) {
     const members = Array.from({ length: 12 }, (_, i) => ({ symbol: 'M' + i }));

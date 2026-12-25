@@ -251,7 +251,10 @@ async function testDelayedRecovery() {
   const complete = await server.officialIndexCloses('ndx');
   assert.equal(complete[missing], value('ndx', missing));
   assert.equal(calls.length, 6);
-  assert.equal(server.__multiDayCache.has(key), false);
+  const stale = server.__multiDayCache.get(key);
+  assert.equal(stale?.stale, true);
+  assert.equal(stale?.timestamp, 0);
+  assert.equal(stale?.payload?.rows?.[0]?.close, 123);
 }
 
 async function testWarnings() {

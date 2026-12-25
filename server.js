@@ -29,6 +29,8 @@ const INDEX_TREND_SNAPSHOT_FILE =
   process.env.INDEX_TREND_SNAPSHOT_FILE || path.join(DATA_DIR, 'index_trend_snapshots.json.gz');
 const INDEX_DAILY_CLOSE_FILE = process.env.INDEX_DAILY_CLOSE_FILE ||
   (process.env.SOX_SKIP_LISTEN === '1' ? null : path.join(DATA_DIR, 'index_daily_closes.json'));
+const INDEX_CANONICAL_FILE = process.env.INDEX_CANONICAL_FILE ||
+  (process.env.SOX_SKIP_LISTEN === '1' ? null : path.join(DATA_DIR, 'index_canonical_multiday.json.gz'));
 const INDEX_PRECLOSE_FILE = path.join(DATA_DIR, 'index_previous_close.json');
 const INDEX_YEAR_RANGE_FILE = path.join(DATA_DIR, 'index_year_range.json');
 const CONSTITUENTS_FILE = path.join(ROOT, 'constituents.json');
@@ -5770,8 +5772,25 @@ const { cache: dailyIndexCache, load: loadDailyCloses, get: officialIndexCloses 
         else indexTrendCache.delete(indexKey);
       }
       // Curves built during an outage must not outlive newly available anchors.
-      for (const key of multiDayPayloadCache.keys()) {
-        if (key.startsWith(indexKey + ':')) multiDayPayloadCache.delete(key);
+      // Keep the previous curve so holiday / idle requests can stale-serve while
+      // the canonical rebuild runs in the background.
+      for (const key of [...multiDayPayloadCache.keys()]) {
+        if (!key.startsWith(indexKey + ':')) continue;
+        const entry = multiDayPayloadCache.get(key);
+        if (key.includes(':canonical:') && entry?.payload?.rows?.length) {
+          multiDayPayloadCache.set(key, {
+            ...entry,
+            timestamp: 0,
+            stale: true
+          });
+        } else {
+          multiDayPayloadCache.delete(key);
+        }
+      }
+      if (INDEX_MARKET_SECIDS[indexKey]) {
+        refreshCanonicalMultiDayIndex(indexKey).catch((err) => {
+          console.error(`${indexKey.toUpperCase()} 日收盘价更新后曲线刷新失败。`, err.message);
+        });
       }
     }
   });
@@ -5942,6 +5961,7 @@ function alignRegularClose(indexKey, date, row) {
 
 async function buildMultiDayIndexPayload(indexKey, period, days, options = {}) {
   if (!INDEX_MARKET_SECIDS[indexKey]) throw new Error('不支持的指数');
+  if (!contexts?.[indexKey]?.constituents) return null;
   if (
     !options.fast &&
     (period === 'pre' ||
@@ -6118,9 +6138,29 @@ function multiDayPayloadCacheKey(indexKey, period, days) {
   return `${indexKey}:v5:${period}:${days}:${etDateString(Date.now())}`;
 }
 
-function canonicalMultiDayKey(indexKey, period) {
-  return `${indexKey}:v5:${period}:canonical:${etDateString(Date.now())}`;
+function canonicalMultiDayKey(indexKey, period, date = etDateString(Date.now())) {
+  return `${indexKey}:v5:${period}:canonical:${date}`;
 }
+
+function shiftEtDateString(dateStr, offset) {
+  const [year, month, day] = String(dateStr || '').split('-').map(Number);
+  if (!year || !month || !day) return dateStr;
+  return formatDateParts(shiftEtCalendarDay({ year, month, day, weekday: 0 }, offset));
+}
+
+const CANONICAL_CACHE_LIMIT = 80;
+const CANONICAL_FOREGROUND_WAIT_MS = Math.max(
+  200,
+  Number(process.env.CANONICAL_FOREGROUND_WAIT_MS) || 0
+);
+
+function canonicalForegroundWaitMs(fastMode) {
+  if (CANONICAL_FOREGROUND_WAIT_MS) return CANONICAL_FOREGROUND_WAIT_MS;
+  return fastMode ? 1500 : 2500;
+}
+
+const CANONICAL_REFRESH_PERIODS = ['full', 'pre', 'post', 'overnight', 'regular'];
+const CANONICAL_REFRESH_INDEXES = ['sox', 'ndx'];
 
 function orderedMultiDayKeys(rows) {
   const keys = [];
@@ -6209,22 +6249,277 @@ function projectMultiDayPayload(payload, days) {
 }
 
 const canonicalMultiDayInFlight = new Map();
+let canonicalMultiDayLoaded = false;
+let canonicalMultiDayPersistTimer = null;
+let canonicalMultiDayRefreshRunning = false;
 
-async function getCanonicalMultiDayPayload(indexKey, period) {
-  if (indexKey !== 'ai' && !INDEX_MARKET_SECIDS[indexKey]) return null;
-  const key = canonicalMultiDayKey(indexKey, period);
-  const cached = multiDayPayloadCache.get(key);
-  const bounds = sessionBounds(period, Date.now());
+function canonicalMultiDayTtl(period) {
+  return period === 'overnight' ? 60000 : 30 * 60 * 1000;
+}
+
+function canonicalPayloadIsFresh(entry, period, indexKey = entry?.payload?.index) {
+  if (!entry?.payload?.rows?.length || entry.stale || entry.payload.partial) return false;
+  const now = Date.now();
+  const bounds = sessionBounds(period, now);
+  if (entry.timestamp < bounds.end && bounds.end <= now) return false;
+  if (dailyIndexCache.get(indexKey)?.expires <= now) return false;
+  if (now - entry.timestamp >= canonicalMultiDayTtl(period)) return false;
   if (
-    cached?.payload?.rows?.length &&
-    !(cached.timestamp < bounds.end && bounds.end <= Date.now()) &&
-    !cached.payload.partial &&
-    !(dailyIndexCache.get(indexKey)?.expires <= Date.now()) &&
-    Date.now() - cached.timestamp < (period === 'overnight' ? 60000 : 30 * 60 * 1000) &&
-    (period !== 'overnight' || !overnightWindowOpen(Date.now()) ||
-      cached.payload.rows.at(-1).ts >= sessionBounds('overnight', Date.now()).start)
+    period === 'overnight' &&
+    overnightWindowOpen(now) &&
+    !(entry.payload.rows.at(-1).ts >= sessionBounds('overnight', now).start)
   ) {
-    return cached.payload;
+    return false;
+  }
+  return true;
+}
+
+function lookupCanonicalMultiDayEntry(indexKey, period) {
+  const today = etDateString(Date.now());
+  const todayKey = canonicalMultiDayKey(indexKey, period, today);
+  const current = multiDayPayloadCache.get(todayKey);
+  if (current?.payload?.rows?.length) {
+    return { key: todayKey, entry: current, reused: false, date: today };
+  }
+  for (let offset = 1; offset <= 7; offset += 1) {
+    const date = shiftEtDateString(today, -offset);
+    const key = canonicalMultiDayKey(indexKey, period, date);
+    const entry = multiDayPayloadCache.get(key);
+    if (entry?.payload?.rows?.length) {
+      return { key, entry, reused: true, date };
+    }
+  }
+  return null;
+}
+
+function rememberCanonicalMultiDayPayload(indexKey, period, payload, extra = {}) {
+  const date = etDateString(Date.now());
+  const key = canonicalMultiDayKey(indexKey, period, date);
+  rememberBoundedCache(
+    multiDayPayloadCache,
+    key,
+    {
+      timestamp: extra.timestamp ?? Date.now(),
+      payload,
+      etDate: date,
+      stale: Boolean(extra.stale)
+    },
+    CANONICAL_CACHE_LIMIT
+  );
+  return key;
+}
+
+function serveCanonicalMultiDayPayload(entry, stale) {
+  if (!entry?.payload?.rows?.length) return null;
+  return stale ? { ...entry.payload, stale: true } : entry.payload;
+}
+
+function snapshotMultiDayHistory(indexKey) {
+  const ctx = contexts?.[indexKey];
+  if (!ctx) return { members: [], rows: {}, bases: {}, scope: 'snapshot' };
+  const members = rankedMembers(
+    ctx.constituents || [],
+    indexWeightsForDate(indexKey),
+    12
+  );
+  const rows = {};
+  const bases = {};
+  for (const { symbol } of members) {
+    const stock = ctx.store?.[symbol];
+    const prices = new Map();
+    for (const period of ['overnight', 'pre', 'regular', 'post']) {
+      for (const point of collectStockMinutePoints(stock, period)) {
+        if (point?.price > 0 && Number.isFinite(point.timestamp)) {
+          prices.set(Math.floor(point.timestamp / 60000) * 60000, point.price);
+        }
+      }
+    }
+    rows[symbol] = [...prices]
+      .map(([ts, close]) => ({ ts, close }))
+      .sort((a, b) => a.ts - b.ts);
+    bases[symbol] = num(stock?.prevClose);
+  }
+  return { members, rows, bases, scope: 'snapshot' };
+}
+
+function cachedIndexHistoryForCanonical(indexKey) {
+  const today = etDateString(Date.now());
+  for (let offset = 0; offset <= 3; offset += 1) {
+    const date = shiftEtDateString(today, -offset);
+    const cached = indexHistoryCache.get(`${indexKey}:lb17:lim12:${date}`);
+    if (cached && historyMapHasRows(cached.rows)) return cached;
+  }
+  return null;
+}
+
+function canonicalPayloadFromHistory(indexKey, period, history, source) {
+  if (!INDEX_MARKET_SECIDS[indexKey] || !historyMapHasRows(history?.rows)) return null;
+  loadIndexPreviousCloseCache();
+  const closes = {
+    ...trendCloses(indexKey),
+    ...(dailyIndexCache.get(indexKey)?.closes || {})
+  };
+  const latest = mostRecentCompletedTradingDate();
+  const cached = indexPreviousCloseCache.get(indexKey);
+  if (cached?.price > 0) {
+    const date = cached.date || previousIndexDate(latest);
+    closes[date] ??= cached.price;
+  }
+  const stats = {};
+  const historyRows = calibratedIndexRows(indexKey, history, period, 10, closes, null, stats);
+  if (!historyRows.length) return null;
+  const values = historyRows.map((row) => row.close);
+  const first = historyRows[0];
+  const last = historyRows[historyRows.length - 1];
+  const price = last.close;
+  const quoteBase = last.sessionBase;
+  const rangeHigh = Math.max(...values);
+  const rangeLow = Math.min(...values);
+  const yearRange = getCachedIndexYearRange(indexKey);
+  return {
+    ok: true,
+    index: indexKey,
+    period,
+    days: 10,
+    multiDay: true,
+    rows: historyRows,
+    bounds: { start: first.ts, end: last.ts },
+    preClose: quoteBase,
+    previousRegularClose: quoteBase,
+    price,
+    changePct: quoteBase ? ((price - quoteBase) / quoteBase) * 100 : null,
+    changeValue: quoteBase ? price - quoteBase : null,
+    openPrice: first.close,
+    averagePrice: values.reduce((sum, value) => sum + value, 0) / values.length,
+    rangeHigh,
+    rangeLow,
+    amplitude: first.close ? ((rangeHigh - rangeLow) / first.close) * 100 : null,
+    advances: null,
+    declines: null,
+    unchanged: null,
+    constituentCount: contexts[indexKey]?.constituents?.length ?? null,
+    estimatedMemberCount: stats.count,
+    week52High: positivePrice(yearRange?.high),
+    week52Low: positivePrice(yearRange?.low),
+    yearRangeSource: yearRange?.source ?? null,
+    yearRangeUpdatedAt: yearRange?.updatedAt ?? null,
+    source,
+    estimated: true,
+    estimatedCoverage: stats.coverage,
+    estimatedCoverageByDate: stats.coverageByDate,
+    tradingDay: true,
+    stale: true,
+    partial: true,
+    warning: null
+  };
+}
+
+function buildCanonicalLocalFallback(indexKey, period) {
+  const cachedHistory = cachedIndexHistoryForCanonical(indexKey);
+  if (cachedHistory) {
+    const payload = canonicalPayloadFromHistory(
+      indexKey,
+      period,
+      cachedHistory,
+      '富途成分股历史合成 · 缓存回退'
+    );
+    if (payload?.rows?.length) return payload;
+  }
+  return canonicalPayloadFromHistory(
+    indexKey,
+    period,
+    snapshotMultiDayHistory(indexKey),
+    '成分股分钟快照合成 · 缓存回退'
+  );
+}
+
+function canonicalMultiDayDiskPayload() {
+  const latest = new Map();
+  for (const [key, entry] of multiDayPayloadCache.entries()) {
+    if (!/^(sox|ndx):v5:(full|pre|post|overnight|regular):canonical:\d{4}-\d{2}-\d{2}$/.test(key)) {
+      continue;
+    }
+    if (!entry?.payload?.rows?.length || entry.payload.partial) continue;
+    const group = key.replace(/:\d{4}-\d{2}-\d{2}$/, '');
+    const date = key.slice(-10);
+    const previous = latest.get(group);
+    if (!previous || date > previous.date) latest.set(group, { key, date, entry });
+  }
+  const entries = {};
+  for (const { key, entry } of latest.values()) {
+    entries[key] = {
+      timestamp: entry.timestamp,
+      etDate: entry.etDate || key.slice(-10),
+      payload: entry.payload
+    };
+  }
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    entries
+  };
+}
+
+function loadCanonicalMultiDayCache() {
+  if (canonicalMultiDayLoaded) return;
+  canonicalMultiDayLoaded = true;
+  const file = INDEX_CANONICAL_FILE;
+  if (!file) return;
+  try {
+    if (!fs.existsSync(file)) return;
+    const parsed = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString('utf8'));
+    for (const [key, entry] of Object.entries(parsed?.entries || {})) {
+      if (!entry?.payload?.rows?.length) continue;
+      if (!/:canonical:\d{4}-\d{2}-\d{2}$/.test(key)) continue;
+      rememberBoundedCache(
+        multiDayPayloadCache,
+        key,
+        {
+          timestamp: Number(entry.timestamp) || 0,
+          payload: entry.payload,
+          etDate: entry.etDate || key.slice(-10),
+          stale: true
+        },
+        CANONICAL_CACHE_LIMIT
+      );
+    }
+  } catch (err) {
+    console.error('读取指数多日曲线缓存失败。', err.message);
+  }
+}
+
+function persistCanonicalMultiDayCache() {
+  const file = INDEX_CANONICAL_FILE;
+  if (!file) return;
+  if (canonicalMultiDayPersistTimer) return;
+  canonicalMultiDayPersistTimer = setTimeout(() => {
+    canonicalMultiDayPersistTimer = null;
+    persistCanonicalMultiDayCacheSync();
+  }, 1500);
+  canonicalMultiDayPersistTimer.unref?.();
+}
+
+function persistCanonicalMultiDayCacheSync() {
+  const file = INDEX_CANONICAL_FILE;
+  if (!file) return;
+  try {
+    ensureDirs();
+    const compressed = zlib.gzipSync(
+      Buffer.from(JSON.stringify(canonicalMultiDayDiskPayload())),
+      { level: 6 }
+    );
+    const tempFile = `${file}.tmp`;
+    fs.writeFileSync(tempFile, compressed);
+    fs.renameSync(tempFile, file);
+  } catch (err) {
+    console.error('保存指数多日曲线缓存失败。', err.message);
+  }
+}
+
+function startCanonicalMultiDayRebuild(indexKey, period) {
+  const key = canonicalMultiDayKey(indexKey, period);
+  if (indexKey !== 'ai' && !contexts?.[indexKey]?.constituents?.length) {
+    return Promise.resolve(null);
   }
   if (canonicalMultiDayInFlight.has(key)) return canonicalMultiDayInFlight.get(key);
   const generation = indexCacheGeneration.get(indexKey);
@@ -6244,14 +6539,102 @@ async function getCanonicalMultiDayPayload(indexKey, period) {
       if (attempt < 3) await delay(400 * (attempt + 1));
     }
     if (!payload?.rows?.length) return null;
-    const ready = { ...payload, partial: false, days: 10 };
-    rememberBoundedCache(multiDayPayloadCache, key, { timestamp: Date.now(), payload: ready }, 24);
+    const ready = { ...payload, partial: false, days: 10, stale: false };
+    rememberCanonicalMultiDayPayload(indexKey, period, ready);
+    persistCanonicalMultiDayCache();
     return ready;
   })().finally(() => {
     if (canonicalMultiDayInFlight.get(key) === task) canonicalMultiDayInFlight.delete(key);
   });
   canonicalMultiDayInFlight.set(key, task);
   return task;
+}
+
+async function getCanonicalMultiDayPayload(indexKey, period, options = {}) {
+  if (indexKey !== 'ai' && !INDEX_MARKET_SECIDS[indexKey]) return null;
+  const wait = options.wait !== false;
+  const boundMs = Math.max(200, Number(options.boundMs) || CANONICAL_FOREGROUND_WAIT_MS);
+  const key = canonicalMultiDayKey(indexKey, period);
+  const cached = multiDayPayloadCache.get(key);
+  if (canonicalPayloadIsFresh(cached, period, indexKey)) return cached.payload;
+
+  const reusable = lookupCanonicalMultiDayEntry(indexKey, period);
+  if (!wait && reusable?.entry?.payload?.rows?.length) {
+    if (reusable.reused) {
+      rememberCanonicalMultiDayPayload(indexKey, period, reusable.entry.payload, {
+        timestamp: reusable.entry.timestamp,
+        stale: true
+      });
+    }
+    startCanonicalMultiDayRebuild(indexKey, period).catch((err) => {
+      console.error(
+        `${String(indexKey).toUpperCase()} ${period} 曲线后台刷新失败。`,
+        err.message
+      );
+    });
+    return serveCanonicalMultiDayPayload(reusable.entry, true);
+  }
+
+  const task = startCanonicalMultiDayRebuild(indexKey, period);
+  if (wait) return task;
+
+  const winner = await Promise.race([
+    task.then((payload) => ({ payload })),
+    delay(boundMs).then(() => ({ timedOut: true }))
+  ]);
+  if (winner.payload?.rows?.length) return winner.payload;
+  const latest = multiDayPayloadCache.get(canonicalMultiDayKey(indexKey, period));
+  if (latest?.payload?.rows?.length && !latest.payload.partial) return latest.payload;
+  if (reusable?.entry?.payload?.rows?.length) {
+    return serveCanonicalMultiDayPayload(reusable.entry, true);
+  }
+  const fallback = buildCanonicalLocalFallback(indexKey, period);
+  if (fallback?.rows?.length) {
+    const current = multiDayPayloadCache.get(canonicalMultiDayKey(indexKey, period));
+    if (current?.payload?.rows?.length && !current.payload.partial) return current.payload;
+    rememberCanonicalMultiDayPayload(indexKey, period, fallback, {
+      timestamp: 0,
+      stale: true
+    });
+    return fallback;
+  }
+  return winner.payload || null;
+}
+
+async function refreshCanonicalMultiDayIndex(indexKey) {
+  if (!CANONICAL_REFRESH_INDEXES.includes(indexKey)) return;
+  if (!contexts?.[indexKey]?.constituents?.length) return;
+  for (const period of CANONICAL_REFRESH_PERIODS) {
+    const lookup = lookupCanonicalMultiDayEntry(indexKey, period);
+    const age = lookup ? Date.now() - (lookup.entry.timestamp || 0) : Infinity;
+    if (
+      !lookup ||
+      lookup.reused ||
+      lookup.entry.stale ||
+      lookup.entry.payload?.partial ||
+      age > canonicalMultiDayTtl(period) * 0.7 ||
+      !canonicalPayloadIsFresh(
+        multiDayPayloadCache.get(canonicalMultiDayKey(indexKey, period)),
+        period,
+        indexKey
+      )
+    ) {
+      await getCanonicalMultiDayPayload(indexKey, period);
+    }
+  }
+}
+
+async function refreshCanonicalMultiDayCaches() {
+  if (canonicalMultiDayRefreshRunning) return;
+  canonicalMultiDayRefreshRunning = true;
+  try {
+    loadCanonicalMultiDayCache();
+    for (const indexKey of CANONICAL_REFRESH_INDEXES) {
+      await refreshCanonicalMultiDayIndex(indexKey);
+    }
+  } finally {
+    canonicalMultiDayRefreshRunning = false;
+  }
 }
 
 function mergeMultiDayPreferring(primaryRows, fallbackRows) {
@@ -6414,6 +6797,9 @@ async function getIndexHistoryMap(indexKey, days, options = {}) {
   const key = `${indexKey}:lb${lookback}:lim${limit}:${etDateString(Date.now())}`;
   const cached = indexHistoryCache.get(key);
   const now = Date.now();
+  if (!contexts?.[indexKey]?.constituents) {
+    return { members: cached?.members || [], rows: cached?.rows || {} };
+  }
   const crossedBoundary = cached && ['overnight', 'pre', 'regular', 'post'].some(period => {
     const { start, end } = sessionBounds(period, now);
     return (cached.timestamp < start && start <= now) || (cached.timestamp < end && end <= now);
@@ -7501,7 +7887,10 @@ const server = http.createServer(async (req, res) => {
       try {
         // 同一条规范曲线再按天数切片。不能先回东方财富分时：全天会停在 16:00，
         // 而且每个天数各自缓存，10 日可能用上缺失昨收时的 1000 基准。
-        const canonical = await getCanonicalMultiDayPayload(indexKey, period);
+        const canonical = await getCanonicalMultiDayPayload(indexKey, period, {
+          wait: false,
+          boundMs: canonicalForegroundWaitMs(fastMode)
+        });
         if (canonical?.rows?.length) {
           sendJson(res, projectMultiDayPayload(canonical, days));
           return;
@@ -7510,9 +7899,9 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, emptyPayload);
       } catch (err) {
         console.error(`${indexKey.toUpperCase()} ${days}日曲线读取失败。`, err.message);
-        const cached = multiDayPayloadCache.get(canonicalMultiDayKey(indexKey, period));
-        if (cached?.payload?.rows?.length) {
-          sendJson(res, { ...projectMultiDayPayload(cached.payload, days), stale: true });
+        const cached = lookupCanonicalMultiDayEntry(indexKey, period);
+        if (cached?.entry?.payload?.rows?.length) {
+          sendJson(res, { ...projectMultiDayPayload(cached.entry.payload, days), stale: true });
           return;
         }
         sendJson(res, emptyPayload);
@@ -7543,7 +7932,10 @@ const server = http.createServer(async (req, res) => {
     const replayDate = etDateString(replayBounds.end - 60000);
     const canonical = INDEX_MARKET_SECIDS[indexKey] && period !== 'regular' &&
       replayBounds.end <= requestNow
-      ? await getCanonicalMultiDayPayload(indexKey, period).catch(() => null)
+      ? await getCanonicalMultiDayPayload(indexKey, period, {
+          wait: false,
+          boundMs: canonicalForegroundWaitMs(fastMode)
+        }).catch(() => null)
       : null;
     const replayRows = canonical?.rows?.filter(row => row.dayKey === replayDate) || [];
     if (INDEX_MARKET_SECIDS[indexKey] && !canonical && (!fastMode || period !== 'regular')) {
@@ -7932,7 +8324,7 @@ const server = http.createServer(async (req, res) => {
         estimated: estimatedMode,
         estimatedCoverage: estimatedMode ? estimatedCoverage ?? stats.coverage ?? 0 : null,
         tradingDay: periodTrading,
-        stale: Boolean(trend?.stale || baseline?.stale),
+        stale: Boolean(trend?.stale || baseline?.stale || canonical?.stale),
         partial: partialSeries,
         warning: viewingHistorical
           ? '当前休市，展示最近交易日历史走势'
@@ -7961,6 +8353,7 @@ const server = http.createServer(async (req, res) => {
 
 async function start() {
   ensureDirs();
+  loadCanonicalMultiDayCache();
   loadDailyCloses();
   loadIndexPreviousCloseCache();
   loadIndexTrendSnapshots();
@@ -7975,7 +8368,15 @@ async function start() {
   for (const key of Object.keys(INDEX_MARKET_SECIDS)) officialIndexCloses(key).catch(console.error);
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`SOX / NDX 看板已启动：http://0.0.0.0:${PORT}`);
+    refreshCanonicalMultiDayCaches().catch((err) => {
+      console.error('启动后刷新指数多日曲线失败。', err.message);
+    });
   });
+  setInterval(() => {
+    refreshCanonicalMultiDayCaches().catch((err) => {
+      console.error('定时刷新指数多日曲线失败。', err.message);
+    });
+  }, 60000).unref();
   let lastSyncAt = Date.now();
   syncAndRefreshConstituents();
   setInterval(() => {
@@ -8003,6 +8404,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     persistStoresSync();
     persistMinuteSnapshotsSync();
     persistIndexTrendSnapshotsSync();
+    persistCanonicalMultiDayCacheSync();
     process.exit(0);
   });
 }
@@ -8063,6 +8465,10 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     loadMinuteSnapshots,
     readMinuteSnapshotStreaming,
     getCanonicalMultiDayPayload,
+    loadCanonicalMultiDayCache,
+    persistCanonicalMultiDayCacheSync,
+    refreshCanonicalMultiDayCaches,
+    lookupCanonicalMultiDayEntry,
     getIndexHistoryMap,
     getAiHistoryMap,
     initContexts,
@@ -8079,6 +8485,11 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
       minuteSnapshotLoaded = false;
       minuteSnapshot = { indexes: {} };
     },
+    __resetCanonicalMultiDayState() {
+      canonicalMultiDayLoaded = false;
+      canonicalMultiDayInFlight.clear();
+    },
+    __canonicalInFlight: canonicalMultiDayInFlight,
     __sessionCache: indexSessionSeriesCache
   };
 } else {
