@@ -1,12 +1,15 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, globalShortcut, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, globalShortcut, screen, Notification, clipboard, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { IPC, INDEX_KEYS, BOARD_META, POLL_LIVE_MS, POLL_IDLE_MS, POLL_HIDDEN_MS } = require('../shared/constants');
 const { loadSettings, saveSettings, sanitizeSettings } = require('../shared/settings-store');
+const { loadJson, saveJson } = require('../shared/json-store');
 const { createApiClient } = require('./api-client');
 const { normalizeDataPayload, normalizeIndexKline, normalizeStockKline } = require('../shared/normalize');
 const { indexQuote, sessionBadgeText, pollIntervalMs, chooseDefaultPeriod } = require('../shared/quote');
 const { formatPrice, formatPct } = require('../shared/format');
+const { sanitizeStore, evaluateAlerts, recordPrices } = require('../shared/alerts');
+const { sanitizeWatchlist } = require('../shared/watchlist');
 
 const PREVIEW_CAPTURE_DIR = process.env.ZPW_PREVIEW_CAPTURE_DIR || '';
 const ROOT = path.join(__dirname, '..', '..');
@@ -23,6 +26,12 @@ let currentBoard = 'sox';
 let hiddenByUser = false;
 let lastSnapshot = null;
 let apiClient = null;
+let alertsPath = '';
+let watchlistPath = '';
+let alertStore = { rules: [], log: [] };
+let watchlist = [];
+let priceHistory = {};
+let unreadAlerts = 0;
 
 function iconImage() {
   const png = path.join(ASSETS, 'zero-point-wave-avatar.png');
@@ -32,6 +41,42 @@ function iconImage() {
 
 function settingsFile() {
   return path.join(app.getPath('userData'), 'settings.json');
+}
+
+function alertsFile() {
+  return path.join(app.getPath('userData'), 'alerts.json');
+}
+
+function watchlistFile() {
+  return path.join(app.getPath('userData'), 'watchlist.json');
+}
+
+function persistAlerts(next) {
+  alertStore = sanitizeStore(next);
+  saveJson(alertsPath, alertStore);
+  return alertStore;
+}
+
+function persistWatchlist(next) {
+  watchlist = sanitizeWatchlist(next);
+  saveJson(watchlistPath, watchlist);
+  return watchlist;
+}
+
+function fireNativeAlerts(events) {
+  if (!events.length) return;
+  unreadAlerts += events.length;
+  for (const event of events) {
+    if (Notification.isSupported()) {
+      const notice = new Notification({
+        title: event.title,
+        body: event.body,
+        icon: iconImage()
+      });
+      notice.show();
+    }
+  }
+  broadcast(IPC.ALERT_FIRED, { events, unreadAlerts, store: alertStore });
 }
 
 function persistSettings(patch) {
@@ -264,7 +309,7 @@ async function refreshMarket(force = false) {
   const started = Date.now();
   const boards = {};
   const errors = [];
-  const targets = Array.from(new Set([currentBoard, 'sox', 'ndx', 'ai']));
+  const targets = Array.from(new Set([currentBoard, 'sox', 'ndx', 'ai', 'top10']));
   await Promise.all(
     targets.map(async (index) => {
       try {
@@ -282,13 +327,6 @@ async function refreshMarket(force = false) {
       }
     })
   );
-  if (currentBoard === 'top10' && !boards.top10) {
-    try {
-      boards.top10 = await fetchBoardBundle('top10', force);
-    } catch (error) {
-      errors.push(`top10: ${error.message}`);
-    }
-  }
   const active = boards[currentBoard];
   lastSnapshot = {
     ok: errors.length === 0,
@@ -302,6 +340,16 @@ async function refreshMarket(force = false) {
     error: errors[0] || active?.data?.error || null,
     boards
   };
+  priceHistory = recordPrices(priceHistory, lastSnapshot, lastSnapshot.fetchedAt);
+  const evaluated = evaluateAlerts(alertStore, lastSnapshot, {
+    history: priceHistory,
+    now: lastSnapshot.fetchedAt,
+    period: 'full'
+  });
+  if (evaluated.events.length) {
+    persistAlerts(evaluated.store);
+    fireNativeAlerts(evaluated.events);
+  }
   broadcast(IPC.MARKET_SNAPSHOT, lastSnapshot);
   if (tray) {
     tray.setToolTip(trayTooltip());
@@ -391,6 +439,33 @@ function registerIpc() {
     schedulePoll();
     return currentPollMs();
   });
+  ipcMain.handle(IPC.ALERTS_GET, () => ({ ...alertStore, unreadAlerts }));
+  ipcMain.handle(IPC.ALERTS_SET, (_event, store) => {
+    unreadAlerts = 0;
+    return persistAlerts(store);
+  });
+  ipcMain.handle(IPC.WATCHLIST_GET, () => watchlist);
+  ipcMain.handle(IPC.WATCHLIST_SET, (_event, items) => persistWatchlist(items));
+  ipcMain.handle(IPC.CLIPBOARD_TEXT, (_event, text) => {
+    clipboard.writeText(String(text || ''));
+    return true;
+  });
+  ipcMain.handle(IPC.CLIPBOARD_IMAGE, (_event, dataUrl) => {
+    const image = nativeImage.createFromDataURL(String(dataUrl || ''));
+    clipboard.writeImage(image);
+    return true;
+  });
+  ipcMain.handle(IPC.SAVE_PNG, async (_event, payload) => {
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: '保存行情分享卡片',
+      defaultPath: payload?.defaultPath || '零点波动-行情卡片.png',
+      filters: [{ name: 'PNG', extensions: ['png'] }]
+    });
+    if (result.canceled || !result.filePath) return { ok: false };
+    const base64 = String(payload?.dataUrl || '').replace(/^data:image\/png;base64,/, '');
+    fs.writeFileSync(result.filePath, Buffer.from(base64, 'base64'));
+    return { ok: true, filePath: result.filePath };
+  });
 }
 
 function registerShortcuts() {
@@ -431,8 +506,69 @@ async function capturePreview() {
   `);
   await new Promise((resolve) => setTimeout(resolve, 800));
   const mainShot = await mainWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_main_terminal_sox_v3.png'), mainShot.toPNG());
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_main_terminal_sox.png'), mainShot.toPNG());
 
+  await mainWindow.webContents.executeJavaScript(`
+    document.querySelectorAll('.workspace').forEach((node) => { node.hidden = true; });
+    const heatmapView = document.getElementById('heatmapView');
+    if (heatmapView) heatmapView.hidden = false;
+    window.__zpwOpenView && window.__zpwOpenView('heatmap');
+    window.dispatchEvent(new Event('resize'));
+  `);
+  await waitFor(async () => {
+    try {
+      return await mainWindow.webContents.executeJavaScript(
+        'Boolean(window.__zpwHeatmapReady && window.__zpwHeatmapReady()) && !document.getElementById("heatmapView").hidden && document.getElementById("boardView").hidden'
+      );
+    } catch {
+      return false;
+    }
+  }, 10000);
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  const heatmapShot = await mainWindow.webContents.capturePage();
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_heatmap_sized.png'), heatmapShot.toPNG());
+
+  await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("contribution")');
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const contributionShot = await mainWindow.webContents.capturePage();
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_contribution_full.png'), contributionShot.toPNG());
+
+  await mainWindow.webContents.executeJavaScript('window.__zpwSeedPreviewAlert && window.__zpwSeedPreviewAlert()');
+  await waitFor(async () => {
+    try {
+      return await mainWindow.webContents.executeJavaScript(
+        'document.querySelectorAll("#alertRulesBody tr td").length > 1'
+      );
+    } catch {
+      return false;
+    }
+  }, 8000);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const alertsShot = await mainWindow.webContents.capturePage();
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_alerts_full.png'), alertsShot.toPNG());
+
+  await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("brief")');
+  await waitFor(async () => {
+    try {
+      return await mainWindow.webContents.executeJavaScript('Boolean(window.__zpwBriefReady && window.__zpwBriefReady())');
+    } catch {
+      return false;
+    }
+  }, 8000);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const briefShot = await mainWindow.webContents.capturePage();
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_brief_share_card_full.png'), briefShot.toPNG());
+  const cardDataUrl = await mainWindow.webContents.executeJavaScript(
+    'document.getElementById("shareCard") && document.getElementById("shareCard").toDataURL("image/png")'
+  );
+  if (cardDataUrl) {
+    fs.writeFileSync(
+      path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_share_card.png'),
+      Buffer.from(String(cardDataUrl).replace(/^data:image\/png;base64,/, ''), 'base64')
+    );
+  }
+
+  await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("board")');
   await mainWindow.webContents.executeJavaScript(`
     window.__zpwSelectFirstStock && window.__zpwSelectFirstStock();
   `);
@@ -447,13 +583,13 @@ async function capturePreview() {
   }, 15000);
   await new Promise((resolve) => setTimeout(resolve, 800));
   const inspectorShot = await mainWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_stock_inspector_v3.png'), inspectorShot.toPNG());
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_stock_inspector.png'), inspectorShot.toPNG());
 
   showMiniWindow();
   await waitFor(() => miniWindow && miniWindow.isVisible(), 5000);
   await new Promise((resolve) => setTimeout(resolve, 800));
   const miniShot = await miniWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_mini_ticker_v3.png'), miniShot.toPNG());
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_mini_ticker.png'), miniShot.toPNG());
 
   const report = {
     usedLiveApi: Boolean(lastSnapshot?.connected),
@@ -464,14 +600,18 @@ async function capturePreview() {
     soxRegularClose: lastSnapshot?.boards?.sox?.kline?.regularClose ?? null,
     soxApiPrice: lastSnapshot?.boards?.sox?.kline?.price ?? null
   };
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_preview_report_v3.json'), `${JSON.stringify(report, null, 2)}\n`);
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_preview_report.json'), `${JSON.stringify(report, null, 2)}\n`);
   quitting = true;
   app.quit();
 }
 
 app.whenReady().then(async () => {
   settingsPath = settingsFile();
+  alertsPath = alertsFile();
+  watchlistPath = watchlistFile();
   settings = loadSettings(settingsPath);
+  alertStore = sanitizeStore(loadJson(alertsPath, { rules: [], log: [] }));
+  watchlist = sanitizeWatchlist(loadJson(watchlistPath, []));
   currentBoard = settings.defaultBoard || 'sox';
   apiClient = createApiClient(() => settings.apiBaseUrl);
   registerIpc();

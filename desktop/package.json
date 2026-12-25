@@ -1,13 +1,13 @@
 {
   "name": "zero-point-wave-desktop",
-  "version": "1.0.0-preview",
+  "version": "2.0.0-preview",
   "private": true,
-  "description": "零点波动独立桌面客户端 v1 预览",
+  "description": "零点波动独立桌面客户端 v2 预览",
   "author": "零点波动",
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test ./test/format.test.js ./test/sort.test.js ./test/quote.test.js ./test/normalize.test.js ./test/settings.test.js ./test/api-client.test.js ./test/ipc-contract.test.js",
+    "test": "node --test ./test/format.test.js ./test/sort.test.js ./test/quote.test.js ./test/normalize.test.js ./test/settings.test.js ./test/api-client.test.js ./test/ipc-contract.test.js ./test/alerts.test.js ./test/watchlist.test.js ./test/heatmap.test.js ./test/contribution.test.js ./test/brief.test.js",
     "build:win": "electron-builder --win portable nsis --x64"
   },
   "build": {

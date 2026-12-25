@@ -12,7 +12,7 @@
         <div class="titlebar-brand">
           <img src="../../assets/zero-point-wave-avatar.png" alt="" width="22" height="22" />
           <strong>零点波动</strong>
-          <span class="titlebar-sub">桌面终端 v1 预览</span>
+          <span class="titlebar-sub">桌面终端 v2 预览</span>
         </div>
         <div class="titlebar-status">
           <span class="session-pill" id="sessionPill">休市</span>
@@ -22,6 +22,9 @@
           <span class="clocks" id="clocks">美东 -- · 北京 --</span>
         </div>
         <div class="titlebar-actions">
+          <button class="icon-btn alert-btn" id="alertBtn" type="button" title="异动提醒">🔔<i id="alertBadge" hidden>0</i></button>
+          <button class="icon-btn" id="briefBtn" type="button" title="盯盘简报">▤</button>
+          <button class="icon-btn" id="immersiveBtn" type="button" title="放大盯盘">⛶</button>
           <button class="icon-btn" id="pinBtn" type="button" title="窗口置顶">📌</button>
           <button class="icon-btn" id="miniBtn" type="button" title="迷你盯盘">▣</button>
           <button class="icon-btn" id="settingsBtn" type="button" title="设置">⚙</button>
@@ -31,18 +34,25 @@
         </div>
       </header>
 
+      <div class="alert-banner" id="alertBanner" hidden></div>
+
       <div class="shell">
         <nav class="rail" aria-label="榜单">
           <button class="rail-btn active" data-board="sox" type="button"><b>SOX</b><span>费城半导体</span></button>
           <button class="rail-btn" data-board="ndx" type="button"><b>NDX</b><span>纳斯达克 100</span></button>
           <button class="rail-btn" data-board="ai" type="button"><b>AI</b><span>AI 主线</span></button>
           <button class="rail-btn" data-board="top10" type="button"><b>TOP15</b><span>市值前十五</span></button>
+          <button class="rail-btn" data-view="watchlist" type="button"><b>自选</b><span>自选盯盘</span></button>
+          <button class="rail-btn" data-view="heatmap" type="button"><b>热力</b><span>板块热力图</span></button>
+          <button class="rail-btn" data-view="contribution" type="button"><b>贡献</b><span>权重贡献</span></button>
+          <button class="rail-btn" data-view="alerts" type="button"><b>提醒</b><span>异动到价</span></button>
+          <button class="rail-btn" data-view="brief" type="button"><b>简报</b><span>分享卡片</span></button>
           <div class="rail-spacer"></div>
           <button class="rail-btn ghost" id="railMini" type="button"><b>迷你</b><span>盯盘浮窗</span></button>
           <button class="rail-btn ghost" id="railSettings" type="button"><b>设置</b><span>本地偏好</span></button>
         </nav>
 
-        <main class="workspace">
+        <main class="workspace" id="boardView">
           <section class="kpi-strip" id="kpiStrip">
             <div class="kpi-hero">
               <div class="kpi-kicker" id="boardKicker">SOX · 全天</div>
@@ -71,7 +81,7 @@
             <div class="kpi-weight" id="kpiWeight">权重来源 --</div>
           </section>
 
-          <section class="chart-panel">
+          <section class="chart-panel" id="chartPanel">
             <div class="chart-toolbar">
               <div class="seg" id="periodSeg">
                 <button type="button" data-period="pre">盘前</button>
@@ -99,7 +109,7 @@
               <div class="chart-tooltip" id="indexTooltip" hidden></div>
               <div class="chart-empty" id="indexChartEmpty">正在读取指数分时…</div>
             </div>
-            <div class="chart-axis"><span id="chartStart">--:--</span><span>美东</span><span id="chartEnd">--:--</span></div>
+            <div class="chart-axis"><span id="chartStart">--:--</span><span>美东 · 十字准星查价</span><span id="chartEnd">--:--</span></div>
           </section>
 
           <section class="table-panel">
@@ -111,6 +121,7 @@
               <table>
                 <thead>
                   <tr>
+                    <th></th>
                     <th>#</th>
                     <th>代码 / 名称</th>
                     <th class="sortable" data-sort="price">价格</th>
@@ -121,9 +132,94 @@
                   </tr>
                 </thead>
                 <tbody id="tableBody">
-                  <tr><td colspan="7" class="empty">正在读取行情…</td></tr>
+                  <tr><td colspan="8" class="empty">正在读取行情…</td></tr>
                 </tbody>
               </table>
+            </div>
+          </section>
+        </main>
+
+        <main class="workspace feature-view" id="watchView" hidden>
+          <section class="table-panel">
+            <div class="table-toolbar"><strong>自选盯盘</strong><span class="muted">点击星标可取消收藏</span></div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th></th><th>榜单</th><th>代码 / 名称</th><th>价格</th><th>涨跌幅</th><th>权重 %</th><th>行业</th></tr></thead>
+                <tbody id="watchBody"><tr><td colspan="7" class="empty">还没有自选，可在成分股表点星标</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+        </main>
+
+        <main class="workspace feature-view" id="heatmapView" hidden>
+          <section class="chart-panel heatmap-panel">
+            <div class="chart-toolbar">
+              <strong id="heatmapTitle">板块热力图</strong>
+              <div class="seg" id="heatMetricSeg">
+                <button type="button" data-metric="weight" class="active">按权重</button>
+                <button type="button" data-metric="marketCap">按市值</button>
+              </div>
+            </div>
+            <div class="heatmap-shell">
+              <canvas id="heatmapCanvas"></canvas>
+              <div class="chart-tooltip" id="heatmapTooltip" hidden></div>
+            </div>
+          </section>
+        </main>
+
+        <main class="workspace feature-view" id="contribView" hidden>
+          <section class="chart-panel">
+            <div class="chart-toolbar"><strong id="contribTitle">权重贡献排行</strong><span class="muted">贡献 = 权重 × 涨跌幅</span></div>
+            <div class="contrib-shell"><canvas id="contribCanvas"></canvas></div>
+            <div class="contrib-lists">
+              <div><h3>Top 拉升</h3><ol id="contribLeaders"></ol></div>
+              <div><h3>Top 拖累</h3><ol id="contribLaggards"></ol></div>
+            </div>
+          </section>
+        </main>
+
+        <main class="workspace feature-view" id="alertsView" hidden>
+          <section class="table-panel alerts-panel">
+            <form class="alert-form" id="alertForm">
+              <select id="alertTargetType"><option value="index">指数</option><option value="stock">成分股</option></select>
+              <select id="alertIndex">
+                <option value="sox">SOX</option><option value="ndx">NDX</option><option value="ai">AI</option><option value="top10">TOP15</option>
+              </select>
+              <input id="alertSymbol" placeholder="股票代码，如 NVDA" />
+              <select id="alertKind">
+                <option value="price_above">价格上破</option>
+                <option value="price_below">价格下破</option>
+                <option value="change_pct">涨跌幅阈值</option>
+                <option value="surge">短时急拉</option>
+                <option value="plunge">短时急跌</option>
+              </select>
+              <input id="alertThreshold" type="number" step="0.1" value="3" />
+              <button type="submit">添加规则</button>
+            </form>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>对象</th><th>规则</th><th>阈值</th><th>冷却</th><th></th></tr></thead>
+                <tbody id="alertRulesBody"></tbody>
+              </table>
+            </div>
+            <div class="table-toolbar"><strong>触发日志</strong></div>
+            <div class="table-wrap"><table><tbody id="alertLogBody"></tbody></table></div>
+          </section>
+        </main>
+
+        <main class="workspace feature-view" id="briefView" hidden>
+          <section class="brief-panel">
+            <div class="brief-copy">
+              <div class="table-toolbar">
+                <strong>盯盘简报</strong>
+                <button type="button" id="copyBriefBtn">复制文字</button>
+                <button type="button" id="copyCardBtn">复制图片</button>
+                <button type="button" id="saveCardBtn">导出 PNG</button>
+              </div>
+              <pre id="briefText">正在生成简报…</pre>
+            </div>
+            <div class="brief-card-wrap">
+              <canvas id="shareCard"></canvas>
             </div>
           </section>
         </main>
@@ -134,7 +230,10 @@
               <div class="insp-symbol" id="inspSymbol">选择成分股</div>
               <div class="insp-name" id="inspName">点击左侧表格查看走势</div>
             </div>
-            <button class="icon-btn" id="inspClose" type="button" title="收起">⟩</button>
+            <div>
+              <button class="icon-btn" id="inspStar" type="button" title="加入自选">☆</button>
+              <button class="icon-btn" id="inspClose" type="button" title="收起">⟩</button>
+            </div>
           </div>
           <div class="insp-quote">
             <strong id="inspPrice">--</strong>
@@ -196,6 +295,11 @@
     <script src="../shared/sort.js"></script>
     <script src="../shared/quote.js"></script>
     <script src="../shared/normalize.js"></script>
+    <script src="../shared/alerts.js"></script>
+    <script src="../shared/watchlist.js"></script>
+    <script src="../shared/heatmap.js"></script>
+    <script src="../shared/contribution.js"></script>
+    <script src="../shared/brief.js"></script>
     <script src="./chart.js"></script>
     <script src="./app.js"></script>
   </body>

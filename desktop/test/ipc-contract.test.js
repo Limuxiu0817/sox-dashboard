@@ -36,7 +36,14 @@ describe('Electron IPC contract', () => {
       IPC.APP_QUIT,
       IPC.FORCE_REFRESH,
       IPC.SET_BOARD,
-      IPC.SET_VISIBILITY
+      IPC.SET_VISIBILITY,
+      IPC.ALERTS_GET,
+      IPC.ALERTS_SET,
+      IPC.WATCHLIST_GET,
+      IPC.WATCHLIST_SET,
+      IPC.CLIPBOARD_TEXT,
+      IPC.CLIPBOARD_IMAGE,
+      IPC.SAVE_PNG
     ];
     for (const channel of invokeChannels) {
       assert.match(main, new RegExp(`ipcMain\\.handle\\(IPC\\.${channelKey(channel)}`));

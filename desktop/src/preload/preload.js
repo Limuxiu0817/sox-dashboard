@@ -30,9 +30,17 @@ const api = {
   forceRefresh: () => invoke(IPC.FORCE_REFRESH),
   setBoard: (index) => invoke(IPC.SET_BOARD, { index }),
   setVisibility: (state) => invoke(IPC.SET_VISIBILITY, state),
+  getAlerts: () => invoke(IPC.ALERTS_GET),
+  setAlerts: (store) => invoke(IPC.ALERTS_SET, store),
+  getWatchlist: () => invoke(IPC.WATCHLIST_GET),
+  setWatchlist: (items) => invoke(IPC.WATCHLIST_SET, items),
+  copyText: (text) => invoke(IPC.CLIPBOARD_TEXT, text),
+  copyImage: (dataUrl) => invoke(IPC.CLIPBOARD_IMAGE, dataUrl),
+  savePng: (payload) => invoke(IPC.SAVE_PNG, payload),
   onMarketSnapshot: (listener) => subscribe(IPC.MARKET_SNAPSHOT, listener),
   onWindowState: (listener) => subscribe(IPC.WINDOW_STATE, listener),
-  onSettingsChanged: (listener) => subscribe(IPC.SETTINGS_SET, listener)
+  onSettingsChanged: (listener) => subscribe(IPC.SETTINGS_SET, listener),
+  onAlertFired: (listener) => subscribe(IPC.ALERT_FIRED, listener)
 };
 
 contextBridge.exposeInMainWorld('zpw', api);

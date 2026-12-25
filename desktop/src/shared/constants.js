@@ -56,7 +56,15 @@
     MARKET_SNAPSHOT: 'market:snapshot',
     FORCE_REFRESH: 'market:force-refresh',
     SET_BOARD: 'market:set-board',
-    SET_VISIBILITY: 'market:set-visibility'
+    SET_VISIBILITY: 'market:set-visibility',
+    ALERTS_GET: 'alerts:get',
+    ALERTS_SET: 'alerts:set',
+    ALERT_FIRED: 'alerts:fired',
+    WATCHLIST_GET: 'watchlist:get',
+    WATCHLIST_SET: 'watchlist:set',
+    CLIPBOARD_TEXT: 'clipboard:text',
+    CLIPBOARD_IMAGE: 'clipboard:image',
+    SAVE_PNG: 'file:save-png'
   };
   const PRELOAD_API = [
     'getSettings',
@@ -79,7 +87,15 @@
     'setVisibility',
     'onMarketSnapshot',
     'onWindowState',
-    'onSettingsChanged'
+    'onSettingsChanged',
+    'getAlerts',
+    'setAlerts',
+    'onAlertFired',
+    'getWatchlist',
+    'setWatchlist',
+    'copyText',
+    'copyImage',
+    'savePng'
   ];
   return {
     INDEX_KEYS,
