@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#0a1118" />
     <title>零点波动 · 个人数据轨迹观察</title>
     <link rel="icon" type="image/png" href="/zero-point-wave-avatar.png?v=3ffe26eb0ede" />
-    <link rel="stylesheet" href="/styles.css?v=385f691b0c95" />
+    <link rel="stylesheet" href="/styles.css?v=0713e8d1892e" />
   </head>
   <body class="dark">
     <header class="topbar">
@@ -105,15 +105,35 @@
         <div class="phone-only" id="phoneMultiDayTitle"></div>
         <div class="index-overview-layout">
           <div class="index-chart-column">
+            <div class="chart-toolbar" id="indexChartToolbar">
+              <div class="chart-mode-switch" id="indexChartMode" role="group" aria-label="图表类型">
+                <button class="chart-mode-button active" data-mode="line" type="button" aria-pressed="true">走线</button>
+                <button class="chart-mode-button" data-mode="candle" type="button" aria-pressed="false">K线</button>
+              </div>
+              <button class="scrub-mute-button" id="indexScrubMute" type="button" aria-pressed="false" aria-label="静音机械刻度音效" title="机械刻度音效">
+                <svg class="scrub-mute-icon sound-on" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 10v4h3l4 3V7L7 10H4zm11.5 2a3.5 3.5 0 0 0-1.8-3.1v6.2A3.5 3.5 0 0 0 15.5 12zM14 5.2v1.7a6 6 0 0 1 0 10.2v1.7a7.7 7.7 0 0 0 0-13.6z" />
+                </svg>
+                <svg class="scrub-mute-icon sound-off" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 10v4h3l4 3V7L7 10H4zm12.7 2 2.1-2.1-1.4-1.4L15.3 10.6 13.2 8.5l-1.4 1.4 2.1 2.1-2.1 2.1 1.4 1.4 2.1-2.1 2.1 2.1 1.4-1.4z" />
+                </svg>
+              </button>
+            </div>
             <div class="index-chart-shell">
               <canvas id="indexChart"></canvas>
               <div class="ai-sector-chart-legend" id="aiSectorLegend" hidden></div>
               <div class="index-market-notice" id="indexMarketNotice" hidden></div>
+              <div class="chart-ohlc-readout" id="indexOhlcReadout" hidden></div>
               <div class="index-chart-message" id="indexChartMessage">正在读取指数分时…</div>
             </div>
-            <div class="index-chart-axis">
+            <div class="chart-scrubber index-chart-axis" id="indexScrubber">
               <span id="indexChartStart">--:--</span>
-              <span class="axis-tz">美东</span>
+              <div class="scrub-track" id="indexScrubTrack" role="slider" aria-label="机械刻度时间滑动条" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" tabindex="0">
+                <div class="scrub-rail"></div>
+                <div class="scrub-fill" id="indexScrubFill"></div>
+                <div class="scrub-ticks" id="indexScrubTicks"></div>
+                <div class="scrub-cursor" id="indexScrubCursor"></div>
+              </div>
               <span id="indexChartEnd">--:--</span>
             </div>
           </div>
@@ -212,6 +232,7 @@
             <div class="modal-price" id="modalPrice">--</div>
             <div class="modal-change" id="modalChange">--</div>
             <div class="modal-change-value" id="modalChangeValue">--</div>
+            <span class="session-badge modal-inspect-badge" id="modalInspectBadge" hidden></span>
           </div>
           <button class="modal-close" id="modalClose" type="button" aria-label="关闭">×</button>
         </header>
@@ -221,6 +242,18 @@
           <button class="chart-tab" data-period="post" type="button">盘后</button>
           <button class="chart-tab" data-period="overnight" type="button">夜盘</button>
           <button class="chart-tab" data-period="full" type="button">全天</button>
+          <div class="chart-mode-switch" id="modalChartMode" role="group" aria-label="图表类型">
+            <button class="chart-mode-button active" data-mode="line" type="button" aria-pressed="true">走线</button>
+            <button class="chart-mode-button" data-mode="candle" type="button" aria-pressed="false">K线</button>
+          </div>
+          <button class="scrub-mute-button" id="modalScrubMute" type="button" aria-pressed="false" aria-label="静音机械刻度音效" title="机械刻度音效">
+            <svg class="scrub-mute-icon sound-on" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 10v4h3l4 3V7L7 10H4zm11.5 2a3.5 3.5 0 0 0-1.8-3.1v6.2A3.5 3.5 0 0 0 15.5 12zM14 5.2v1.7a6 6 0 0 1 0 10.2v1.7a7.7 7.7 0 0 0 0-13.6z" />
+            </svg>
+            <svg class="scrub-mute-icon sound-off" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 10v4h3l4 3V7L7 10H4zm12.7 2 2.1-2.1-1.4-1.4L15.3 10.6 13.2 8.5l-1.4 1.4 2.1 2.1-2.1 2.1 1.4 1.4 2.1-2.1 2.1 2.1 1.4-1.4z" />
+            </svg>
+          </button>
         </div>
         <div class="chart-shell">
           <div class="modal-chart-legend">
@@ -230,8 +263,19 @@
             </span>
           </div>
           <canvas id="minuteChart"></canvas>
+          <div class="chart-ohlc-readout" id="modalOhlcReadout" hidden></div>
           <div class="chart-message" id="chartMessage">正在读取分时…</div>
           <div class="chart-note" id="chartNote" hidden></div>
+        </div>
+        <div class="chart-scrubber modal-chart-axis" id="modalScrubber">
+          <span id="modalChartStart">--:--</span>
+          <div class="scrub-track" id="modalScrubTrack" role="slider" aria-label="机械刻度时间滑动条" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" tabindex="0">
+            <div class="scrub-rail"></div>
+            <div class="scrub-fill" id="modalScrubFill"></div>
+            <div class="scrub-ticks" id="modalScrubTicks"></div>
+            <div class="scrub-cursor" id="modalScrubCursor"></div>
+          </div>
+          <span id="modalChartEnd">--:--</span>
         </div>
       </section>
     </div>
@@ -250,6 +294,7 @@
       </p>
     </footer>
 
-    <script src="/app.js?v=6266b9f78378"></script>
+    <script src="/chart-features.js?v=e709104ec24e"></script>
+    <script src="/app.js?v=f4640b1b15d3"></script>
   </body>
 </html>

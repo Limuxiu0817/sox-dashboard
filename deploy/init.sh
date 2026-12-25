@@ -113,7 +113,7 @@ cat <<'EOF'
     Remove-Item sox-backend.zip -ErrorAction SilentlyContinue
     Compress-Archive -Path "server.js","index-closes.js","index-weights.js","index-constituents.js","etf-holdings.js","index-weights.json","futu_*.py","constituents.json",
       "ndx_constituents.json","top10_constituents.json","ai_main_constituents.json",
-      "public","data","deploy" -DestinationPath "sox-backend.zip" -Force
+      "public","public/chart-features.js","data","deploy" -DestinationPath "sox-backend.zip" -Force
 
  2. 上传 & 解压到云服务器：
     scp sox-backend.zip root@YOUR_SERVER_IP:/opt/

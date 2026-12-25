@@ -22,6 +22,7 @@ const POLL_HIDDEN_MS = 15000;
 const CHART_REFRESH_MS = 5000;
 const CHART_RETRY_MS = 3000;
 const INDEX_CHART_FAILURE_LIMIT = 3;
+const chartFeatures = window.ChartFeatures;
 
 const state = {
   data: null,
@@ -57,7 +58,15 @@ const state = {
   repairingIndex: false,
   lastIndexChartRefresh: 0,
   rowMap: new Map(),
-  animateNextRender: false
+  animateNextRender: false,
+  chartMode: 'line',
+  indexInspect: chartFeatures ? chartFeatures.createInspectState() : { active: false, ratio: 1, tick: 48, rowIndex: -1 },
+  modalInspect: chartFeatures ? chartFeatures.createInspectState() : { active: false, ratio: 1, tick: 48, rowIndex: -1 },
+  indexInspectLabel: '',
+  modalInspectLabel: '',
+  indexChartView: null,
+  modalChartView: null,
+  scrubberMuted: chartFeatures ? chartFeatures.readMute(window.localStorage) : false
 };
 
 const els = {
@@ -124,6 +133,23 @@ const els = {
   indexChartMessage: document.getElementById('indexChartMessage'),
   indexChartStart: document.getElementById('indexChartStart'),
   indexChartEnd: document.getElementById('indexChartEnd'),
+  indexChartMode: document.getElementById('indexChartMode'),
+  indexScrubMute: document.getElementById('indexScrubMute'),
+  indexScrubTrack: document.getElementById('indexScrubTrack'),
+  indexScrubFill: document.getElementById('indexScrubFill'),
+  indexScrubTicks: document.getElementById('indexScrubTicks'),
+  indexScrubCursor: document.getElementById('indexScrubCursor'),
+  indexOhlcReadout: document.getElementById('indexOhlcReadout'),
+  modalChartMode: document.getElementById('modalChartMode'),
+  modalScrubMute: document.getElementById('modalScrubMute'),
+  modalScrubTrack: document.getElementById('modalScrubTrack'),
+  modalScrubFill: document.getElementById('modalScrubFill'),
+  modalScrubTicks: document.getElementById('modalScrubTicks'),
+  modalScrubCursor: document.getElementById('modalScrubCursor'),
+  modalChartStart: document.getElementById('modalChartStart'),
+  modalChartEnd: document.getElementById('modalChartEnd'),
+  modalOhlcReadout: document.getElementById('modalOhlcReadout'),
+  modalInspectBadge: document.getElementById('modalInspectBadge'),
   phoneKicker: document.getElementById('phoneKicker'),
   phoneTitle: document.getElementById('phoneTitle'),
   phoneSubtitle: document.getElementById('phoneSubtitle'),
@@ -610,6 +636,13 @@ function replayBadge(payload) {
 }
 
 function renderQuoteMode() {
+  if (state.indexInspect?.active && state.indexInspectLabel) {
+    if (els.phoneSession) els.phoneSession.textContent = state.indexInspectLabel;
+    els.sessionBadge.textContent = state.indexInspectLabel;
+    els.sessionBadge.classList.toggle('open', false);
+    els.sessionBadge.classList.toggle('inspect', true);
+    return;
+  }
   const closed = isReplay(state.indexChartMeta);
   const badge = closed ? replayBadge(state.indexChartMeta) : '历史回放';
   if (els.phoneSession) els.phoneSession.textContent = closed ? badge : state.data?.sessionLabel || '--';
@@ -624,6 +657,7 @@ function renderQuoteMode() {
   const live = !closed && viewIsLive();
   els.sessionBadge.textContent = live ? '实时更新' : badge;
   els.sessionBadge.classList.toggle('open', live);
+  els.sessionBadge.classList.toggle('inspect', false);
 }
 
 function indexDisplayName() {
@@ -636,6 +670,10 @@ function resetIndexChart(message) {
   state.indexChartRows = null;
   state.indexChartBounds = null;
   state.indexChartMeta = null;
+  state.indexChartView = null;
+  if (chartFeatures) state.indexInspect = chartFeatures.createInspectState();
+  state.indexInspectLabel = '';
+  if (els.indexOhlcReadout) els.indexOhlcReadout.hidden = true;
   renderQuoteMode();
   els.indexChartPrice.className = 'placeholder';
   els.indexChartChange.className = 'flat';
@@ -728,7 +766,10 @@ function renderIndexQuote(payload) {
 }
 
 function updateIndexOverview(payload) {
-  const quote = indexQuote(payload);
+  const inspecting = Boolean(state.indexInspect?.active && state.indexChartView?.rows?.[state.indexInspect.rowIndex]);
+  const quote = inspecting
+    ? inspectIndexQuote(payload, state.indexChartView.rows[state.indexInspect.rowIndex])
+    : indexQuote(payload);
   const preClose = quote.preClose;
   renderIndexQuote(quote);
   els.indexChartTitle.textContent = indexDisplayName();
@@ -763,11 +804,439 @@ function updateIndexOverview(payload) {
   }
 }
 
+let clickAudioCtx = null;
+const clickGate = chartFeatures ? chartFeatures.createClickGate(chartFeatures.CLICK_THROTTLE_MS) : { shouldPlay: () => true };
+const springFrames = { index: 0, modal: 0 };
+
+function plotRowsFor(rows) {
+  const valid = (rows || []).filter((row) => Number.isFinite(row.close));
+  if (!chartFeatures) return valid;
+  if (state.chartMode === 'candle') {
+    return chartFeatures.displayRows(
+      valid.filter((row) => Number.isFinite(row.ts)),
+      'candle'
+    );
+  }
+  return valid;
+}
+
+function inspectIndexQuote(payload, row) {
+  if (!row) return indexQuote(payload);
+  if (replayFullDay(payload)) return indexQuote(payload, row);
+  const preClose = Number.isFinite(payload?.preClose) ? payload.preClose : indexQuote(payload).preClose;
+  const price = Number(row.close);
+  const changeValue = Number.isFinite(price) && preClose > 0 ? price - preClose : null;
+  const changePct = changeValue === null ? null : (changeValue / preClose) * 100;
+  return { price, preClose, changeValue, changePct };
+}
+
+function inspectModalQuote(row) {
+  const stock = state.data?.stocks?.find((item) => item.symbol === state.modalStockSymbol);
+  const preClose = Number(stock?.prevClose);
+  const price = Number(row?.close);
+  const changeValue = Number.isFinite(price) && Number.isFinite(preClose) ? price - preClose : null;
+  const changePct = Number.isFinite(price) && preClose > 0 ? ((price - preClose) / preClose) * 100 : null;
+  return { price, preClose, changeValue, changePct };
+}
+
+function unlockClickAudio() {
+  try {
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return;
+    if (!clickAudioCtx) clickAudioCtx = new Ctor();
+    if (clickAudioCtx.state === 'suspended') clickAudioCtx.resume();
+  } catch {
+    /* audio may be blocked */
+  }
+}
+
+function playRatchetClick() {
+  try {
+    unlockClickAudio();
+    const ctx = clickAudioCtx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const duration = 0.018;
+    const buffer = ctx.createBuffer(1, Math.max(1, Math.floor(ctx.sampleRate * duration)), ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i += 1) {
+      const env = Math.exp(-i / (data.length * 0.22));
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const noiseFilter = ctx.createBiquadFilter();
+    noiseFilter.type = 'bandpass';
+    noiseFilter.frequency.value = 2400;
+    noiseFilter.Q.value = 1.8;
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.0001, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.22, now + 0.002);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    noise.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + duration);
+
+    const osc = ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1860, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.014);
+    const oscGain = ctx.createGain();
+    oscGain.gain.setValueAtTime(0.0001, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.08, now + 0.0015);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.016);
+    osc.connect(oscGain);
+    oscGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.018);
+  } catch {
+    /* ignore synthesis failures */
+  }
+}
+
+function detentFeedback() {
+  if (state.scrubberMuted) return;
+  if (!clickGate.shouldPlay(performance.now())) return;
+  playRatchetClick();
+  try {
+    if (typeof navigator.vibrate === 'function') navigator.vibrate(8);
+  } catch {
+    /* ignore unsupported haptics */
+  }
+}
+
+function renderMuteButtons() {
+  for (const button of [els.indexScrubMute, els.modalScrubMute]) {
+    if (!button) continue;
+    button.setAttribute('aria-pressed', state.scrubberMuted ? 'true' : 'false');
+    button.title = state.scrubberMuted ? '开启机械刻度音效' : '静音机械刻度音效';
+  }
+}
+
+function setScrubberMuted(muted) {
+  state.scrubberMuted = Boolean(muted);
+  if (chartFeatures) chartFeatures.writeMute(window.localStorage, state.scrubberMuted);
+  renderMuteButtons();
+}
+
+function renderChartModeButtons() {
+  for (const group of [els.indexChartMode, els.modalChartMode]) {
+    if (!group) continue;
+    group.querySelectorAll('.chart-mode-button').forEach((button) => {
+      const active = button.dataset.mode === state.chartMode;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+}
+
+function fillScrubTicks(container) {
+  if (!container || !chartFeatures || container.childElementCount) return;
+  const count = chartFeatures.DEFAULT_TICK_COUNT;
+  const frag = document.createDocumentFragment();
+  for (let index = 0; index < count; index += 1) {
+    const tick = document.createElement('i');
+    tick.className = index % 6 === 0 ? 'major' : 'minor';
+    tick.style.left = `${(index / (count - 1)) * 100}%`;
+    frag.appendChild(tick);
+  }
+  container.appendChild(frag);
+}
+
+function paintScrubber(kind, ratio, active) {
+  const fill = kind === 'modal' ? els.modalScrubFill : els.indexScrubFill;
+  const cursor = kind === 'modal' ? els.modalScrubCursor : els.indexScrubCursor;
+  const track = kind === 'modal' ? els.modalScrubTrack : els.indexScrubTrack;
+  const next = Math.min(1, Math.max(0, Number(ratio) || 0));
+  if (fill) fill.style.width = `${next * 100}%`;
+  if (cursor) {
+    cursor.style.left = `${next * 100}%`;
+    cursor.classList.toggle('active', Boolean(active));
+  }
+  if (track) track.setAttribute('aria-valuenow', String(Math.round(next * 100)));
+}
+
+function setOhlcReadout(el, row, visible) {
+  if (!el) return;
+  if (!visible || !row || !chartFeatures) {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  el.textContent = chartFeatures.formatOhlcLabel(row);
+  el.hidden = !el.textContent;
+}
+
+function inspectLabelFor(row, options = {}) {
+  if (!chartFeatures || !row) return '';
+  return chartFeatures.inspectClockLabel(row.ts, {
+    multiDay: Boolean(options.multiDay),
+    dayKey: row.dayKey,
+    market: options.market || 'US'
+  });
+}
+
+function applyIndexInspectQuote() {
+  const payload = state.indexChartMeta || {};
+  const row = state.indexChartView?.rows?.[state.indexInspect.rowIndex];
+  if (!state.indexInspect.active || !row) return;
+  state.indexInspectLabel = inspectLabelFor(row, { multiDay: Boolean(payload.multiDay || state.indexMultiDay) });
+  renderIndexQuote(inspectIndexQuote(payload, row));
+  renderQuoteMode();
+  setOhlcReadout(els.indexOhlcReadout, row, state.chartMode === 'candle');
+}
+
+function restoreIndexInspectQuote() {
+  state.indexInspectLabel = '';
+  setOhlcReadout(els.indexOhlcReadout, null, false);
+  if (state.indexChartMeta) renderIndexQuote(indexQuote(state.indexChartMeta));
+  renderQuoteMode();
+}
+
+function applyModalInspectQuote() {
+  const row = state.modalChartView?.rows?.[state.modalInspect.rowIndex];
+  if (!state.modalInspect.active || !row) return;
+  const quote = inspectModalQuote(row);
+  state.modalInspectLabel = inspectLabelFor(row, { market: state.modalMarket });
+  els.modalPrice.className = `modal-price ${comparePriceClass(quote.price, quote.preClose)}`;
+  setFigure(els.modalPrice, formatPrice(quote.price));
+  els.modalChange.className = `modal-change ${metricClass(quote.changePct)}`;
+  els.modalChangeValue.className = `modal-change-value ${metricClass(quote.changePct)}`;
+  setFigure(els.modalChange, formatPct(quote.changePct));
+  setFigure(els.modalChangeValue, formatChangeValue(quote.changeValue));
+  if (els.modalInspectBadge) {
+    els.modalInspectBadge.hidden = false;
+    els.modalInspectBadge.textContent = state.modalInspectLabel;
+    els.modalInspectBadge.classList.add('inspect');
+  }
+  setOhlcReadout(els.modalOhlcReadout, row, state.chartMode === 'candle');
+}
+
+function restoreModalInspectQuote() {
+  state.modalInspectLabel = '';
+  setOhlcReadout(els.modalOhlcReadout, null, false);
+  if (els.modalInspectBadge) {
+    els.modalInspectBadge.hidden = true;
+    els.modalInspectBadge.textContent = '';
+    els.modalInspectBadge.classList.remove('inspect');
+  }
+  updateModalHeader();
+}
+
+function currentInspect(kind) {
+  return kind === 'modal' ? state.modalInspect : state.indexInspect;
+}
+
+function setInspect(kind, next) {
+  if (kind === 'modal') state.modalInspect = next;
+  else state.indexInspect = next;
+}
+
+function currentView(kind) {
+  return kind === 'modal' ? state.modalChartView : state.indexChartView;
+}
+
+function redrawInspectChart(kind) {
+  if (kind === 'modal') {
+    if (state.modalRows) drawMinuteChart(state.modalRows, state.modalBounds);
+    return;
+  }
+  if (state.indexChartRows) {
+    drawIndexChart(state.indexChartRows, state.indexChartBounds, state.indexChartMeta || {});
+  }
+}
+
+function applyInspectRatio(kind, ratio, withFeedback, x = null) {
+  if (!chartFeatures) return;
+  const view = currentView(kind);
+  if (!view?.rows?.length) return;
+  const previous = currentInspect(kind);
+  const moved = chartFeatures.moveInspect(
+    previous,
+    view.rows,
+    view.bounds,
+    ratio,
+    chartFeatures.DEFAULT_TICK_COUNT,
+    view.xAt,
+    x
+  );
+  setInspect(kind, moved.state);
+  paintScrubber(kind, moved.state.ratio, true);
+  if (kind === 'modal') applyModalInspectQuote();
+  else applyIndexInspectQuote();
+  redrawInspectChart(kind);
+  if (withFeedback && moved.crossed) detentFeedback();
+}
+
+function springScrubber(kind, from) {
+  const cursor = kind === 'modal' ? els.modalScrubCursor : els.indexScrubCursor;
+  const fill = kind === 'modal' ? els.modalScrubFill : els.indexScrubFill;
+  if (!cursor || !chartFeatures) return;
+  window.cancelAnimationFrame(springFrames[kind]);
+  const started = performance.now();
+  const duration = 280;
+  const step = (now) => {
+    const t = Math.min(1, (now - started) / duration);
+    const ratio = chartFeatures.springRatio(from, t);
+    if (fill) fill.style.width = `${ratio * 100}%`;
+    cursor.style.left = `${ratio * 100}%`;
+    if (t < 1) springFrames[kind] = window.requestAnimationFrame(step);
+  };
+  springFrames[kind] = window.requestAnimationFrame(step);
+}
+
+function releaseInspect(kind) {
+  if (!chartFeatures) return;
+  const previous = currentInspect(kind);
+  if (!previous.active) return;
+  const from = previous.ratio;
+  setInspect(kind, chartFeatures.endInspect());
+  paintScrubber(kind, 1, false);
+  if (kind === 'modal') restoreModalInspectQuote();
+  else restoreIndexInspectQuote();
+  redrawInspectChart(kind);
+  springScrubber(kind, from);
+}
+
+function ratioFromTrack(track, clientX) {
+  const rect = track.getBoundingClientRect();
+  return (clientX - rect.left) / Math.max(1, rect.width);
+}
+
+function bindScrubber(kind, track) {
+  if (!track) return;
+  const start = (clientX) => {
+    unlockClickAudio();
+    window.cancelAnimationFrame(springFrames[kind]);
+    applyInspectRatio(kind, ratioFromTrack(track, clientX), false);
+  };
+  const move = (clientX) => {
+    if (!currentInspect(kind).active) return;
+    applyInspectRatio(kind, ratioFromTrack(track, clientX), true);
+  };
+  const end = () => releaseInspect(kind);
+  track.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    track.setPointerCapture(event.pointerId);
+    start(event.clientX);
+  });
+  track.addEventListener('pointermove', (event) => {
+    if (event.buttons || currentInspect(kind).active) move(event.clientX);
+  });
+  track.addEventListener('pointerup', end);
+  track.addEventListener('pointercancel', end);
+  track.addEventListener('touchmove', (event) => {
+    event.preventDefault();
+  }, { passive: false });
+}
+
+function bindChartInspect(kind, canvas) {
+  if (!canvas) return;
+  const pointX = (event) => event.clientX - canvas.getBoundingClientRect().left;
+  const inspectAt = (event, withFeedback) => {
+    const view = currentView(kind);
+    if (!view?.rows?.length) return;
+    const x = pointX(event);
+    const ratio = chartFeatures
+      ? chartFeatures.clampRatio((x - view.padLeft) / Math.max(1, view.chartWidth))
+      : 0;
+    applyInspectRatio(kind, ratio, withFeedback, x);
+  };
+  canvas.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    unlockClickAudio();
+    canvas.setPointerCapture(event.pointerId);
+    inspectAt(event, false);
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (event.pointerType === 'mouse' && !event.buttons && !currentInspect(kind).active) {
+      inspectAt(event, true);
+      return;
+    }
+    if (event.buttons || currentInspect(kind).active) inspectAt(event, true);
+  });
+  canvas.addEventListener('pointerup', () => releaseInspect(kind));
+  canvas.addEventListener('pointercancel', () => releaseInspect(kind));
+  canvas.addEventListener('pointerleave', () => {
+    if (!currentInspect(kind).active) return;
+    if (kind === 'index' || kind === 'modal') releaseInspect(kind);
+  });
+}
+
+function drawCandles(ctx, rows, xAt, yAt, upColor, downColor, chartWidth) {
+  const slot = chartWidth / Math.max(rows.length, 1);
+  const bodyW = Math.max(2, Math.min(9, slot * 0.62));
+  rows.forEach((row) => {
+    const open = Number.isFinite(Number(row.open)) ? Number(row.open) : row.close;
+    const high = Number.isFinite(Number(row.high)) ? Number(row.high) : Math.max(open, row.close);
+    const low = Number.isFinite(Number(row.low)) ? Number(row.low) : Math.min(open, row.close);
+    const rising = row.close >= open;
+    const color = rising ? upColor : downColor;
+    const x = xAt(row.ts);
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, yAt(high));
+    ctx.lineTo(x, yAt(low));
+    ctx.stroke();
+    const top = yAt(Math.max(open, row.close));
+    const bottom = yAt(Math.min(open, row.close));
+    ctx.fillRect(x - bodyW / 2, top, bodyW, Math.max(1.2, bottom - top));
+  });
+}
+
+function drawInspectCrosshair(ctx, row, xAt, yAt, padTop, padBottom, padLeft, right, height, dark) {
+  if (!row) return;
+  const x = xAt(row.ts);
+  const y = yAt(row.close);
+  ctx.save();
+  ctx.strokeStyle = dark ? 'rgba(223, 248, 241, 0.7)' : 'rgba(23, 32, 42, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x, padTop);
+  ctx.lineTo(x, height - padBottom);
+  ctx.moveTo(padLeft, y);
+  ctx.lineTo(right, y);
+  ctx.stroke();
+  ctx.shadowColor = 'rgba(55, 223, 160, 0.95)';
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = dark ? '#e8fff6' : '#0b6b45';
+  ctx.beginPath();
+  ctx.arc(x, y, 4.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(55, 223, 160, 0.9)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(x, y, 6.4, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function setChartMode(mode) {
+  const next = mode === 'candle' ? 'candle' : 'line';
+  if (state.chartMode === next) return;
+  state.chartMode = next;
+  if (chartFeatures) {
+    state.indexInspect = chartFeatures.createInspectState();
+    state.modalInspect = chartFeatures.createInspectState();
+  }
+  state.indexInspectLabel = '';
+  state.modalInspectLabel = '';
+  renderChartModeButtons();
+  restoreIndexInspectQuote();
+  restoreModalInspectQuote();
+  paintScrubber('index', 1, false);
+  paintScrubber('modal', 1, false);
+  redrawInspectChart('index');
+  if (!els.stockModal.hidden) redrawInspectChart('modal');
+}
+
 function drawIndexChart(rows, bounds, payload = {}) {
   const canvas = els.indexChart;
-  canvas.style.touchAction = replayFullDay(payload) ? 'pan-y' : '';
-  canvas.onpointerdown = canvas.onpointermove = null;
-  canvas.onpointerleave = canvas.onpointerup = canvas.onpointercancel = null;
+  canvas.style.touchAction = 'pan-y';
   const shell = canvas.parentElement;
   const width = shell.clientWidth;
   const height = shell.clientHeight;
@@ -787,8 +1256,10 @@ function drawIndexChart(rows, bounds, payload = {}) {
   const validRows = (rows || []).filter(
     (row) => Number.isFinite(row.close) && Number.isFinite(row.ts)
   );
+  const plotRows = plotRowsFor(validRows);
+  const candleMode = state.chartMode === 'candle';
   const sectorSeries =
-    state.indexKey === 'ai' && Array.isArray(payload.aiSectorSeries)
+    state.indexKey === 'ai' && !candleMode && Array.isArray(payload.aiSectorSeries)
       ? payload.aiSectorSeries
           .map((sector) => ({
             ...sector,
@@ -804,6 +1275,7 @@ function drawIndexChart(rows, bounds, payload = {}) {
     els.indexChartMessage.textContent = payload.partial
       ? '正在读取指数分时…'
       : formatMarketNotice(payload) || '该时段暂无指数分时，稍后自动更新';
+    state.indexChartView = null;
     return;
   }
   els.indexChartMessage.hidden = true;
@@ -814,7 +1286,10 @@ function drawIndexChart(rows, bounds, payload = {}) {
   const sectorValues = sectorSeries.flatMap((sector) =>
     sector.rows.map((row) => row.close)
   );
-  const dataValues = [...values, ...sectorValues].filter(Number.isFinite);
+  const candleValues = candleMode
+    ? plotRows.flatMap((row) => [row.high, row.low, row.close, row.open]).filter(Number.isFinite)
+    : [];
+  const dataValues = [...values, ...sectorValues, ...candleValues].filter(Number.isFinite);
   let min = Math.min(...dataValues);
   let max = Math.max(...dataValues);
   const priceReference = Math.max(Math.abs(min), Math.abs(max), 1);
@@ -892,19 +1367,16 @@ function drawIndexChart(rows, bounds, payload = {}) {
     }
     return pad.left + Math.min(1, Math.max(0, (time - startTime) / span)) * chartWidth;
   };
-  if (replayFullDay(payload)) {
-    canvas.onpointerdown = canvas.onpointermove = event => {
-      if (state.indexChartMeta !== payload) return;
-      const x = event.clientX - canvas.getBoundingClientRect().left;
-      const nearest = validRows.reduce((best, row) =>
-        Math.abs(xAt(row.ts) - x) < Math.abs(xAt(best.ts) - x) ? row : best);
-      renderIndexQuote(indexQuote(payload, nearest));
-    };
-    canvas.onpointerleave = canvas.onpointercancel = canvas.onpointerup = () => {
-      if (state.indexChartMeta === payload) renderIndexQuote(indexQuote(payload));
-    };
-  }
   const yAt = (value) => pad.top + ((max - value) / range) * chartHeight;
+  state.indexChartView = {
+    rows: plotRows,
+    bounds: { start: startTime, end: endTime },
+    xAt,
+    yAt,
+    padLeft: pad.left,
+    chartWidth,
+    payload
+  };
 
   ctx.font = '12px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
   ctx.lineWidth = 1;
@@ -969,7 +1441,6 @@ function drawIndexChart(rows, bounds, payload = {}) {
     }
   }
 
-  const hasLine = validRows.length > 1;
   const traceRows = (segmentRows) => {
     ctx.beginPath();
     segmentRows.forEach((row, index) => {
@@ -980,23 +1451,27 @@ function drawIndexChart(rows, bounds, payload = {}) {
     });
   };
 
-  for (const segment of splitRowsByDay(validRows)) {
-    if (segment.length <= 1) continue;
-    const gradient = ctx.createLinearGradient(0, pad.top, 0, height - pad.bottom);
-    gradient.addColorStop(0, `${lineColor}35`);
-    gradient.addColorStop(1, `${lineColor}00`);
-    traceRows(segment);
-    ctx.lineTo(xAt(segment[segment.length - 1].ts), height - pad.bottom);
-    ctx.lineTo(xAt(segment[0].ts), height - pad.bottom);
-    ctx.closePath();
-    ctx.fillStyle = gradient;
-    ctx.fill();
-    traceRows(segment);
-    ctx.strokeStyle = lineColor;
-    ctx.lineWidth = 2.15;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.stroke();
+  if (candleMode) {
+    drawCandles(ctx, plotRows, xAt, yAt, upColor, downColor, chartWidth);
+  } else {
+    for (const segment of splitRowsByDay(validRows)) {
+      if (segment.length <= 1) continue;
+      const gradient = ctx.createLinearGradient(0, pad.top, 0, height - pad.bottom);
+      gradient.addColorStop(0, `${lineColor}35`);
+      gradient.addColorStop(1, `${lineColor}00`);
+      traceRows(segment);
+      ctx.lineTo(xAt(segment[segment.length - 1].ts), height - pad.bottom);
+      ctx.lineTo(xAt(segment[0].ts), height - pad.bottom);
+      ctx.closePath();
+      ctx.fillStyle = gradient;
+      ctx.fill();
+      traceRows(segment);
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 2.15;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
   }
 
   for (const sector of sectorSeries) {
@@ -1026,10 +1501,12 @@ function drawIndexChart(rows, bounds, payload = {}) {
   const lastIndex = validRows.length - 1;
   const lastX = xAt(times[lastIndex]);
   const lastY = yAt(values[lastIndex]);
-  ctx.beginPath();
-  ctx.arc(lastX, lastY, 3.5, 0, Math.PI * 2);
-  ctx.fillStyle = lineColor;
-  ctx.fill();
+  if (!candleMode) {
+    ctx.beginPath();
+    ctx.arc(lastX, lastY, 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = lineColor;
+    ctx.fill();
+  }
 
   const maximum = Math.max(...values);
   const minimum = Math.min(...values);
@@ -1059,13 +1536,33 @@ function drawIndexChart(rows, bounds, payload = {}) {
     ctx.strokeStyle = surfaceColor;
     ctx.stroke();
   };
-  marker(maxIndex, maximum, markerHighColor);
-  if (maxIndex !== minIndex || maximum !== minimum) {
-    marker(minIndex, minimum, markerLowColor);
+  if (!candleMode) {
+    marker(maxIndex, maximum, markerHighColor);
+    if (maxIndex !== minIndex || maximum !== minimum) {
+      marker(minIndex, minimum, markerLowColor);
+    }
+  }
+
+  const inspectRow = state.indexInspect?.active ? plotRows[state.indexInspect.rowIndex] : null;
+  if (inspectRow) {
+    drawInspectCrosshair(
+      ctx,
+      inspectRow,
+      xAt,
+      yAt,
+      pad.top,
+      pad.bottom,
+      pad.left,
+      width - pad.right,
+      height,
+      document.body.classList.contains('dark')
+    );
   }
 
   els.indexChartStart.textContent = formatIndexTime(startTime);
   els.indexChartEnd.textContent = formatIndexTime(endTime);
+  if (state.indexInspect?.active) applyIndexInspectQuote();
+  else paintScrubber('index', 1, false);
 }
 
 function clearIndexChartFailure() {
@@ -1272,10 +1769,13 @@ function drawMinuteChart(rows, bounds) {
   ctx.clearRect(0, 0, width, height);
 
   const validRows = (rows || []).filter((row) => Number.isFinite(row.close));
+  const plotRows = plotRowsFor(validRows);
+  const candleMode = state.chartMode === 'candle';
   if (!validRows.length) {
     message.textContent = '暂无分时数据';
     message.hidden = false;
     els.chartNote.hidden = true;
+    state.modalChartView = null;
     return;
   }
   message.hidden = true;
@@ -1323,6 +1823,11 @@ function drawMinuteChart(rows, bounds) {
   const previousClose = Number(liveStock?.prevClose);
   const livePeriod = isLiveModalPeriod();
   const scaleValues = [...values, ...vwapValues.filter((value) => Number.isFinite(value))];
+  if (candleMode) {
+    scaleValues.push(
+      ...plotRows.flatMap((row) => [row.high, row.low, row.open, row.close]).filter(Number.isFinite)
+    );
+  }
   if (livePeriod && Number.isFinite(livePrice)) {
     scaleValues.push(livePrice);
   }
@@ -1369,6 +1874,14 @@ function drawMinuteChart(rows, bounds) {
     return xAtTime(value);
   };
   const yAt = (value) => padTop + ((paddedMax - value) / range) * chartHeight;
+  state.modalChartView = {
+    rows: plotRows,
+    bounds: { start: startTime, end: endTime },
+    xAt: (time) => xAtTime(time),
+    yAt,
+    padLeft: padX,
+    chartWidth
+  };
 
   ctx.font = '12px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
   ctx.lineWidth = 1;
@@ -1411,7 +1924,12 @@ function drawMinuteChart(rows, bounds) {
 
   const hasLine = validRows.length > 1;
 
-  if (hasLine) {
+  if (candleMode) {
+    drawCandles(ctx, plotRows, (time) => xAtTime(time), yAt, 
+      style.getPropertyValue('--up').trim() || '#07865b',
+      style.getPropertyValue('--down').trim() || '#d0342c',
+      chartWidth);
+  } else if (hasLine) {
     traceLine();
     ctx.save();
     ctx.globalAlpha = 0.14;
@@ -1433,25 +1951,29 @@ function drawMinuteChart(rows, bounds) {
     .map((value, index) => ({ value, index }))
     .filter((point) => point.value !== null);
   if (els.modalVwap?.parentElement) {
-    els.modalVwap.parentElement.hidden = vwapPoints.length < 2;
+    els.modalVwap.parentElement.hidden = candleMode || vwapPoints.length < 2;
   }
-  ctx.beginPath();
-  vwapPoints.forEach((point, pointIndex) => {
-    const x = xAt(point.index);
-    const y = yAt(point.value);
-    if (pointIndex === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.strokeStyle = vwapColor;
-  ctx.lineWidth = 1.05;
-  ctx.setLineDash([4, 4]);
-  ctx.stroke();
-  ctx.setLineDash([]);
+  if (!candleMode) {
+    ctx.beginPath();
+    vwapPoints.forEach((point, pointIndex) => {
+      const x = xAt(point.index);
+      const y = yAt(point.value);
+      if (pointIndex === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = vwapColor;
+    ctx.lineWidth = 1.05;
+    ctx.setLineDash([4, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
 
-  ctx.beginPath();
-  ctx.arc(xAt(validRows.length - 1), yAt(validRows[validRows.length - 1].close), 3.5, 0, Math.PI * 2);
-  ctx.fillStyle = lineColor;
-  ctx.fill();
+  if (!candleMode) {
+    ctx.beginPath();
+    ctx.arc(xAt(validRows.length - 1), yAt(validRows[validRows.length - 1].close), 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = lineColor;
+    ctx.fill();
+  }
 
   const closeMaximum = Math.max(...values);
   const closeMinimum = Math.min(...values);
@@ -1468,9 +1990,27 @@ function drawMinuteChart(rows, bounds) {
     ctx.strokeStyle = style.getPropertyValue('--surface').trim() || '#ffffff';
     ctx.stroke();
   };
-  drawMarker(maxIndex, closeMaximum, markerHighColor);
-  if (maxIndex !== minIndex || closeMaximum !== closeMinimum) {
-    drawMarker(minIndex, closeMinimum, markerLowColor);
+  if (!candleMode) {
+    drawMarker(maxIndex, closeMaximum, markerHighColor);
+    if (maxIndex !== minIndex || closeMaximum !== closeMinimum) {
+      drawMarker(minIndex, closeMinimum, markerLowColor);
+    }
+  }
+
+  const inspectRow = state.modalInspect?.active ? plotRows[state.modalInspect.rowIndex] : null;
+  if (inspectRow) {
+    drawInspectCrosshair(
+      ctx,
+      inspectRow,
+      (time) => xAtTime(time),
+      yAt,
+      padTop,
+      padBottom,
+      padX,
+      rightX,
+      height,
+      document.body.classList.contains('dark')
+    );
   }
 
   ctx.fillStyle = textColor;
@@ -1491,6 +2031,16 @@ function drawMinuteChart(rows, bounds) {
     ctx.fillText(label, textX, height - 9);
   });
   ctx.textAlign = 'left';
+  if (els.modalChartStart) {
+    els.modalChartStart.textContent =
+      state.modalMarket === 'HK' ? formatHkTime(startTime) : formatEtTime(startTime);
+  }
+  if (els.modalChartEnd) {
+    els.modalChartEnd.textContent =
+      state.modalMarket === 'HK' ? formatHkTime(endTime) : formatEtTime(endTime);
+  }
+  if (state.modalInspect?.active) applyModalInspectQuote();
+  else paintScrubber('modal', 1, false);
 }
 
 function clearChartCanvas() {
@@ -1503,6 +2053,11 @@ function clearChartCanvas() {
 function resetChartView(message) {
   state.modalRows = null;
   state.modalBounds = null;
+  state.modalChartView = null;
+  if (chartFeatures) state.modalInspect = chartFeatures.createInspectState();
+  state.modalInspectLabel = '';
+  setOhlcReadout(els.modalOhlcReadout, null, false);
+  if (els.modalInspectBadge) els.modalInspectBadge.hidden = true;
   clearChartCanvas();
   els.chartNote.hidden = true;
   if (els.modalVwap?.parentElement) els.modalVwap.parentElement.hidden = true;
@@ -1530,6 +2085,9 @@ function closeStockModal() {
   state.modalStockSymbol = null;
   state.modalMarket = 'US';
   state.modalPeriodManual = false;
+  if (chartFeatures) state.modalInspect = chartFeatures.createInspectState();
+  state.modalInspectLabel = '';
+  restoreModalInspectQuote();
 }
 
 function normalizeSession(session) {
@@ -1692,6 +2250,10 @@ function syncModalPeriod() {
 
 function updateModalHeader() {
   if (!state.modalStockSymbol || els.stockModal.hidden || !state.data) return;
+  if (state.modalInspect?.active) {
+    applyModalInspectQuote();
+    return;
+  }
   const stock = state.data.stocks.find((item) => item.symbol === state.modalStockSymbol);
   if (!stock) return;
   const periodValue = stock[state.modalPeriod] || {};
@@ -2198,6 +2760,38 @@ applyTheme(localStorage.getItem(THEME_KEY) || 'dark');
 els.themeButton.addEventListener('click', () => {
   applyTheme(document.body.classList.contains('dark') ? 'light' : 'dark');
 });
+
+fillScrubTicks(els.indexScrubTicks);
+fillScrubTicks(els.modalScrubTicks);
+renderMuteButtons();
+renderChartModeButtons();
+paintScrubber('index', 1, false);
+paintScrubber('modal', 1, false);
+bindScrubber('index', els.indexScrubTrack);
+bindScrubber('modal', els.modalScrubTrack);
+bindChartInspect('index', els.indexChart);
+bindChartInspect('modal', els.minuteChart);
+
+function bindChartModeGroup(group) {
+  if (!group) return;
+  group.addEventListener('click', (event) => {
+    const button = event.target.closest('.chart-mode-button');
+    if (!button) return;
+    setChartMode(button.dataset.mode);
+  });
+}
+bindChartModeGroup(els.indexChartMode);
+bindChartModeGroup(els.modalChartMode);
+
+function bindMuteButton(button) {
+  if (!button) return;
+  button.addEventListener('click', () => {
+    unlockClickAudio();
+    setScrubberMuted(!state.scrubberMuted);
+  });
+}
+bindMuteButton(els.indexScrubMute);
+bindMuteButton(els.modalScrubMute);
 
 els.tableBody.addEventListener('click', (event) => {
   const row = event.target.closest('tr[data-symbol]');
