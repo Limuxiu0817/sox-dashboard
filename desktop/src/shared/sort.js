@@ -1,0 +1,68 @@
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.ZPW = Object.assign(root.ZPW || {}, api);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  function numericValue(stock, key, period) {
+    if (key === 'indexWeight' || key === 'indexWeightPct') return stock.indexWeightPct;
+    if (key === 'marketCap') return stock.marketCap;
+    if (key === 'price') {
+      const quote = stock[period] || stock.full || stock.regular;
+      return quote?.price ?? null;
+    }
+    if (key === 'changePct') {
+      const quote = stock[period] || stock.full || stock.regular;
+      return quote?.changePct ?? null;
+    }
+    if (['pre', 'regular', 'post', 'overnight', 'full'].includes(key)) {
+      return stock[key]?.changePct ?? null;
+    }
+    return stock[key];
+  }
+
+  function compareNullableNumber(a, b, direction) {
+    const aMissing = a === null || a === undefined || !Number.isFinite(Number(a));
+    const bMissing = b === null || b === undefined || !Number.isFinite(Number(b));
+    if (aMissing && bMissing) return 0;
+    if (aMissing) return 1;
+    if (bMissing) return -1;
+    return direction === 'asc' ? Number(a) - Number(b) : Number(b) - Number(a);
+  }
+
+  function compareWeight(a, b, direction) {
+    const x = a.indexWeightPct;
+    const y = b.indexWeightPct;
+    if (!Number.isFinite(x)) return Number.isFinite(y) ? 1 : 0;
+    if (!Number.isFinite(y)) return -1;
+    return direction === 'asc' ? x - y : y - x;
+  }
+
+  function sortStocks(stocks, options = {}) {
+    const list = Array.isArray(stocks) ? [...stocks] : [];
+    const key = options.key || 'full';
+    const direction = options.direction === 'asc' ? 'asc' : 'desc';
+    const period = options.period || 'full';
+    if (key === 'indexWeight' || key === 'indexWeightPct') {
+      return list.sort((a, b) => compareWeight(a, b, direction));
+    }
+    return list.sort((a, b) =>
+      compareNullableNumber(numericValue(a, key, period), numericValue(b, key, period), direction)
+    );
+  }
+
+  function filterStocks(stocks, query) {
+    const needle = String(query || '')
+      .trim()
+      .toLowerCase();
+    if (!needle) return Array.isArray(stocks) ? stocks : [];
+    return (stocks || []).filter((stock) => {
+      const hay = [stock.symbol, stock.code, stock.name, stock.enName, stock.category, stock.sector]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(needle);
+    });
+  }
+
+  return { numericValue, compareNullableNumber, compareWeight, sortStocks, filterStocks };
+});

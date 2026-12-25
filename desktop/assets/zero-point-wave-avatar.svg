@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="background" x1="92" y1="36" x2="912" y2="988" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0a141a"/>
+      <stop offset="0.56" stop-color="#101c21"/>
+      <stop offset="1" stop-color="#071116"/>
+    </linearGradient>
+    <radialGradient id="centerGlow" cx="0" cy="0" r="1" gradientTransform="translate(512 418) rotate(90) scale(270)">
+      <stop offset="0" stop-color="#40e5a5" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#40e5a5" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="waveGlow" x="-30%" y="-80%" width="160%" height="260%">
+      <feGaussianBlur stdDeviation="14" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <pattern id="grid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" fill="none" stroke="#b8d7d5" stroke-opacity="0.045" stroke-width="1.5"/>
+    </pattern>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#background)"/>
+  <rect x="32" y="32" width="960" height="960" rx="188" fill="none" stroke="#dff8f1" stroke-opacity="0.09" stroke-width="3"/>
+  <rect x="64" y="64" width="896" height="896" rx="160" fill="url(#grid)"/>
+  <circle cx="512" cy="418" r="270" fill="url(#centerGlow)"/>
+
+  <path
+    d="M154 418C278 234 390 234 512 418C634 602 746 602 870 418"
+    fill="none"
+    stroke="#37dfa0"
+    stroke-width="26"
+    stroke-linecap="round"
+    filter="url(#waveGlow)"
+  />
+
+  <ellipse
+    cx="512"
+    cy="418"
+    rx="152"
+    ry="190"
+    fill="none"
+    stroke="#eef7f5"
+    stroke-width="24"
+    stroke-opacity="0.96"
+  />
+
+  <circle cx="512" cy="418" r="28" fill="#ffbf4a"/>
+  <circle cx="512" cy="418" r="58" fill="none" stroke="#ffbf4a" stroke-opacity="0.38" stroke-width="3"/>
+  <circle cx="512" cy="418" r="6" fill="#fff8df"/>
+
+  <path d="M420 718H604" stroke="#37dfa0" stroke-width="8" stroke-linecap="round" stroke-opacity="0.85"/>
+  <text
+    x="512"
+    y="792"
+    fill="#f5faf8"
+    font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
+    font-size="76"
+    font-weight="700"
+    letter-spacing="10"
+    text-anchor="middle"
+  >零点波动</text>
+  <text
+    x="512"
+    y="846"
+    fill="#8ea6a4"
+    font-family="Arial, Microsoft YaHei, sans-serif"
+    font-size="23"
+    font-weight="600"
+    letter-spacing="7"
+    text-anchor="middle"
+  >ZERO POINT WAVE</text>
+  <text
+    x="512"
+    y="895"
+    fill="#708987"
+    font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
+    font-size="20"
+    letter-spacing="4"
+    text-anchor="middle"
+  >个人数据轨迹观察</text>
+</svg>

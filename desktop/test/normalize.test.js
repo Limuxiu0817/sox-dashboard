@@ -1,0 +1,47 @@
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const { normalizeDataPayload, normalizeIndexKline, computeVwap } = require('../src/shared/normalize');
+
+describe('API normalization', () => {
+  it('normalizes board payloads and keeps raw weight precision', () => {
+    const data = normalizeDataPayload(
+      {
+        ok: true,
+        index: 'sox',
+        session: 'closed',
+        sessionLabel: '休市',
+        stocks: [
+          {
+            symbol: 'nvda',
+            name: '英伟达',
+            indexWeightPct: 1.3846631430585692,
+            marketCap: 100,
+            full: { price: 141.83, changePct: 0.72 }
+          }
+        ]
+      },
+      'sox'
+    );
+    assert.equal(data.stocks[0].symbol, 'NVDA');
+    assert.equal(data.stocks[0].indexWeightPct, 1.3846631430585692);
+    assert.equal(data.stocks[0].full.price, 141.83);
+    assert.equal(data.session, 'closed');
+  });
+
+  it('normalizes index kline rows and computes VWAP from volume', () => {
+    const kline = normalizeIndexKline({
+      ok: true,
+      period: 'full',
+      previousRegularClose: 10,
+      regularClose: 11,
+      rows: [
+        { ts: 1, close: 10, volume: 2 },
+        { ts: 2, close: 12, volume: 2, regularClosePoint: true }
+      ]
+    });
+    assert.equal(kline.preClose, 10);
+    assert.equal(kline.regularClose, 11);
+    assert.equal(kline.rows[1].regularClosePoint, true);
+    assert.equal(computeVwap(kline.rows), 11);
+  });
+});
