@@ -1,3 +1,4 @@
+import { candleChangePct, type ChartMode } from '../core/candles';
 import { formatEtClock, formatPct, formatPrice } from '../core/format';
 import type { ChartBounds, ColorMode, KlineRow } from '../core/types';
 
@@ -31,6 +32,7 @@ export function drawMarketChart(
     vwap?: boolean;
     crosshairIndex?: number | null;
     dark?: boolean;
+    mode?: ChartMode;
   }
 ) {
   const dpr = window.devicePixelRatio || 1;
@@ -53,11 +55,15 @@ export function drawMarketChart(
   const pad = { l: 8, r: 8, t: 12, b: 18 };
   const plotW = width - pad.l - pad.r;
   const plotH = height - pad.t - pad.b;
+  const candleMode = options.mode === 'candle';
   const closes = rows.map((row) => row.close);
-  const vwap = options.vwap ? computeVwap(rows) : [];
+  const ranges = candleMode
+    ? rows.flatMap((row) => [Number(row.high ?? row.close), Number(row.low ?? row.close)])
+    : closes;
+  const vwap = options.vwap && !candleMode ? computeVwap(rows) : [];
   const extras = vwap.filter((value): value is number => value != null);
-  const min = Math.min(...closes, ...extras, options.preClose ?? Infinity);
-  const max = Math.max(...closes, ...extras, options.preClose ?? -Infinity);
+  const min = Math.min(...ranges, ...extras, options.preClose ?? Infinity);
+  const max = Math.max(...ranges, ...extras, options.preClose ?? -Infinity);
   const span = Math.max(0.0001, max - min);
   const start = bounds?.start ?? rows[0].ts;
   const end = bounds?.end ?? rows[rows.length - 1].ts;
@@ -91,32 +97,56 @@ export function drawMarketChart(
   const downColor = options.colorMode === 'green-up' ? '#ff5964' : '#1fc07f';
   const line = up ? upColor : downColor;
 
-  const gradient = ctx.createLinearGradient(0, pad.t, 0, height - pad.b);
-  gradient.addColorStop(0, up ? 'rgba(31,192,127,0.28)' : 'rgba(255,89,100,0.28)');
-  gradient.addColorStop(1, 'rgba(7,17,22,0)');
-  ctx.beginPath();
-  rows.forEach((row, index) => {
-    const x = xOf(row.ts);
-    const y = yOf(row.close);
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.lineTo(xOf(rows[rows.length - 1].ts), height - pad.b);
-  ctx.lineTo(xOf(rows[0].ts), height - pad.b);
-  ctx.closePath();
-  ctx.fillStyle = gradient;
-  ctx.fill();
+  if (candleMode) {
+    const slot = plotW / Math.max(rows.length, 1);
+    const bodyW = Math.max(2, Math.min(9, slot * 0.62));
+    rows.forEach((row) => {
+      const open = Number.isFinite(row.open as number) ? Number(row.open) : row.close;
+      const high = Number.isFinite(row.high as number) ? Number(row.high) : Math.max(open, row.close);
+      const low = Number.isFinite(row.low as number) ? Number(row.low) : Math.min(open, row.close);
+      const rising = row.close >= open;
+      const color = rising ? upColor : downColor;
+      const x = xOf(row.ts);
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, yOf(high));
+      ctx.lineTo(x, yOf(low));
+      ctx.stroke();
+      const top = yOf(Math.max(open, row.close));
+      const bottom = yOf(Math.min(open, row.close));
+      const bodyH = Math.max(1.2, bottom - top);
+      ctx.fillRect(x - bodyW / 2, top, bodyW, bodyH);
+    });
+  } else {
+    const gradient = ctx.createLinearGradient(0, pad.t, 0, height - pad.b);
+    gradient.addColorStop(0, up ? 'rgba(31,192,127,0.28)' : 'rgba(255,89,100,0.28)');
+    gradient.addColorStop(1, 'rgba(7,17,22,0)');
+    ctx.beginPath();
+    rows.forEach((row, index) => {
+      const x = xOf(row.ts);
+      const y = yOf(row.close);
+      if (index === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.lineTo(xOf(rows[rows.length - 1].ts), height - pad.b);
+    ctx.lineTo(xOf(rows[0].ts), height - pad.b);
+    ctx.closePath();
+    ctx.fillStyle = gradient;
+    ctx.fill();
 
-  ctx.beginPath();
-  rows.forEach((row, index) => {
-    const x = xOf(row.ts);
-    const y = yOf(row.close);
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.strokeStyle = line;
-  ctx.lineWidth = 1.8;
-  ctx.stroke();
+    ctx.beginPath();
+    rows.forEach((row, index) => {
+      const x = xOf(row.ts);
+      const y = yOf(row.close);
+      if (index === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = line;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+  }
 
   if (options.vwap) {
     ctx.beginPath();
@@ -148,10 +178,19 @@ export function drawMarketChart(
     ctx.moveTo(pad.l, y);
     ctx.lineTo(width - pad.r, y);
     ctx.stroke();
+    ctx.save();
+    ctx.shadowColor = 'rgba(55, 223, 160, 0.95)';
+    ctx.shadowBlur = 12;
     ctx.fillStyle = '#e8fff6';
     ctx.beginPath();
-    ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+    ctx.arc(x, y, 4.2, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(55, 223, 160, 0.9)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(x, y, 6.4, 0, Math.PI * 2);
+    ctx.stroke();
   }
 }
 
@@ -182,7 +221,7 @@ export function hitTestChart(
     }
   });
   const row = rows[best];
-  const changePct = preClose && preClose > 0 ? ((row.close - preClose) / preClose) * 100 : null;
+  const changePct = candleChangePct(row, preClose) ?? (preClose && preClose > 0 ? ((row.close - preClose) / preClose) * 100 : null);
   return {
     row,
     x: padL + ((row.ts - start) / Math.max(1, end - start)) * plotW,
@@ -191,6 +230,12 @@ export function hitTestChart(
   };
 }
 
-export function crosshairLabel(hit: ChartHit): string {
+export function crosshairLabel(hit: ChartHit, mode: ChartMode = 'line'): string {
+  if (mode === 'candle') {
+    const open = hit.row.open ?? hit.row.close;
+    const high = hit.row.high ?? hit.row.close;
+    const low = hit.row.low ?? hit.row.close;
+    return `${formatEtClock(hit.row.ts)}  开${formatPrice(open)} 高${formatPrice(high)} 低${formatPrice(low)} 收${formatPrice(hit.row.close)}  ${formatPct(hit.changePct)}`;
+  }
   return `${formatEtClock(hit.row.ts)}  ${formatPrice(hit.row.close)}  ${formatPct(hit.changePct)}`;
 }

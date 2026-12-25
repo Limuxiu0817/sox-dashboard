@@ -205,6 +205,7 @@ export interface AppSettings {
   idleRefreshMs: number;
   alertsEnabled: boolean;
   notifyEnabled: boolean;
+  scrubberSound: boolean;
 }
 
 export const INDEX_KEYS: IndexKey[] = ['sox', 'ndx', 'ai', 'top10'];
@@ -235,5 +236,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   refreshMs: 3000,
   idleRefreshMs: 15000,
   alertsEnabled: true,
-  notifyEnabled: true
+  notifyEnabled: true,
+  scrubberSound: true
 };

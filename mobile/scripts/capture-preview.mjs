@@ -38,7 +38,19 @@ await page.addInitScript(() => {
 
 await waitReady(page, '/?index=sox');
 await page.waitForSelector('[data-badge="session"]', { timeout: 30000 });
+await page.waitForSelector('[data-view="scrubber"]', { timeout: 15000 });
 await shot('sox_mobile_terminal.png');
+await shot('scrubber_idle.png');
+
+await page.goto(base + '/?index=sox&scrub=0.42', { waitUntil: 'networkidle', timeout: 60000 });
+await page.waitForTimeout(1800);
+await page.waitForSelector('.badge.inspect', { timeout: 15000 });
+await shot('scrubber_inspecting.png');
+
+await page.goto(base + '/?index=sox&chart=kline', { waitUntil: 'networkidle', timeout: 60000 });
+await page.waitForTimeout(1800);
+await page.waitForSelector('[data-chart-mode="candle"].active', { timeout: 15000 });
+await shot('kline_mode.png');
 
 await page.goto(base + '/?tab=heat&index=sox', { waitUntil: 'networkidle', timeout: 60000 });
 await page.waitForTimeout(1800);

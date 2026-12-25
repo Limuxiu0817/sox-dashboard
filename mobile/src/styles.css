@@ -138,12 +138,109 @@ body.red-up { --up: #ff5964; --down: #1fc07f; }
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   padding: 0 6px 6px;
   color: var(--muted);
   font-size: 12px;
 }
-.chart-wrap { height: 188px; position: relative; }
+.toolbar-right { display: flex; align-items: center; gap: 6px; }
+.mode-switch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: #0c171d;
+  border: 1px solid var(--line);
+}
+.mode-switch button {
+  padding: 4px 9px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mode-switch button.active {
+  background: rgba(55, 223, 160, 0.16);
+  color: var(--brand);
+}
+.chart-wrap { height: 188px; position: relative; touch-action: none; }
 .chart-wrap canvas, .land-chart canvas { width: 100%; height: 100%; display: block; }
+.badge.inspect {
+  background: #2a2414;
+  color: #f5b942;
+}
+.scrubber {
+  display: grid;
+  grid-template-columns: 42px 1fr 42px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 6px 4px;
+  touch-action: none;
+  user-select: none;
+}
+.scrub-time {
+  color: #9eb0bc;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+.scrub-time:last-child { text-align: right; }
+.scrub-track {
+  position: relative;
+  height: 28px;
+  cursor: ew-resize;
+}
+.scrub-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 13px;
+  height: 2px;
+  border-radius: 99px;
+  background: #24343d;
+}
+.scrub-fill {
+  position: absolute;
+  left: 0;
+  top: 13px;
+  height: 2px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #1a6d52, #37dfa0);
+  box-shadow: 0 0 8px rgba(55, 223, 160, 0.35);
+}
+.scrub-track i {
+  position: absolute;
+  top: 8px;
+  width: 1px;
+  background: rgba(184, 215, 213, 0.28);
+  transform: translateX(-50%);
+}
+.scrub-track i.minor { height: 8px; }
+.scrub-track i.major {
+  top: 5px;
+  height: 14px;
+  background: rgba(232, 255, 246, 0.55);
+}
+.scrub-cursor {
+  position: absolute;
+  top: 4px;
+  width: 10px;
+  height: 20px;
+  margin-left: -5px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #f4fff9, #37dfa0);
+  box-shadow: 0 0 0 1px rgba(7, 17, 22, 0.7), 0 0 10px rgba(55, 223, 160, 0.45);
+}
+.scrub-cursor::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: -3px;
+  width: 2px;
+  height: 26px;
+  background: #e8fff6;
+}
+.scrub-cursor.active {
+  box-shadow: 0 0 0 1px rgba(245, 185, 66, 0.7), 0 0 12px rgba(245, 185, 66, 0.55);
+}
 .crosshair-tip {
   position: absolute;
   left: 10px;

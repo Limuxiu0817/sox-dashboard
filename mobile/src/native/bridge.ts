@@ -27,6 +27,18 @@ export async function haptic(kind: 'light' | 'medium' = 'light') {
   }
 }
 
+export async function hapticTick() {
+  try {
+    await Haptics.selectionChanged();
+  } catch {
+    try {
+      await Haptics.impact({ style: ImpactStyle.Light });
+    } catch {
+      if (navigator.vibrate) navigator.vibrate(8);
+    }
+  }
+}
+
 export async function ensureNotifyPermission(): Promise<boolean> {
   try {
     const current = await LocalNotifications.checkPermissions();

@@ -7,6 +7,18 @@ import { buildHeatmap, groupHeatmap, heatColor } from '../core/heatmap';
 import { sortStocks, stockQuote } from '../core/normalize';
 import { indexQuote, sessionBadge } from '../core/replay';
 import {
+  DEFAULT_TICK_COUNT,
+  beginInspect,
+  createInspectState,
+  endInspect,
+  inspectClockLabel,
+  inspectQuote,
+  liveQuote,
+  moveInspect,
+  sessionTimeLabel,
+  type InspectState
+} from '../core/scrubber';
+import {
   loadAlertHistory,
   loadAlerts,
   loadSettings,
@@ -31,15 +43,18 @@ import type {
   TabKey,
   WatchItem
 } from '../core/types';
+import { displayRows, type ChartMode } from '../core/candles';
 import { INDEX_KEYS, INDEX_NAMES, INDEX_SHORT, PERIOD_KEYS, PERIOD_NAMES } from '../core/types';
 import {
   ensureNotifyPermission,
   haptic,
+  hapticTick,
   lockOrientation,
   pushLocalNotice,
   shareImage,
   shareText
 } from '../native/bridge';
+import { playRatchetClick, unlockClickAudio } from '../native/click';
 import { crosshairLabel, drawMarketChart, hitTestChart } from './chart';
 import { renderShareCard } from './share-card';
 
@@ -70,6 +85,8 @@ export function mountApp(root: HTMLElement) {
     error: '',
     loading: true,
     crosshair: null as number | null,
+    inspect: createInspectState(),
+    chartMode: (params.get('chart') === 'kline' ? 'candle' : 'line') as ChartMode,
     heatSize: 'weight' as 'weight' | 'cap',
     sharePng: '',
     briefText: '',
@@ -79,6 +96,9 @@ export function mountApp(root: HTMLElement) {
   const previousQuotes = new Map<string, QuoteSnapshot>();
   let pollTimer = 0;
   let touchX = 0;
+  let swipeLocked = false;
+  let springFrame = 0;
+  const previewScrub = params.get('scrub');
 
   function klineKey(index = state.indexKey, period = state.period, days = state.days) {
     return `${index}:${period}:${days}`;
@@ -90,6 +110,24 @@ export function mountApp(root: HTMLElement) {
 
   function currentKline() {
     return state.klines[klineKey()] || null;
+  }
+
+  function currentDisplayRows() {
+    if (state.detail?.kline) return displayRows(state.detail.kline.rows, state.chartMode);
+    return displayRows(currentKline()?.rows || [], state.chartMode);
+  }
+
+  function currentDisplayBounds() {
+    return state.detail?.kline?.bounds || currentKline()?.bounds || null;
+  }
+
+  function chartModeToggle() {
+    return `
+      <div class="mode-switch" data-no-swipe>
+        <button class="${state.chartMode === 'line' ? 'active' : ''}" data-chart-mode="line">走线</button>
+        <button class="${state.chartMode === 'candle' ? 'active' : ''}" data-chart-mode="candle">K线</button>
+      </div>
+    `;
   }
 
   function applyColorMode() {
@@ -114,6 +152,7 @@ export function mountApp(root: HTMLElement) {
     } finally {
       state.loading = false;
       render();
+      applyPreviewScrub();
     }
   }
 
@@ -143,7 +182,8 @@ export function mountApp(root: HTMLElement) {
     } catch (err) {
       state.error = err instanceof Error ? err.message : '刷新失败';
     }
-    render();
+    if (!state.inspect.active) render();
+    else paintInspect();
   }
 
   async function evaluateLiveAlerts() {
@@ -242,14 +282,33 @@ export function mountApp(root: HTMLElement) {
     render();
   }
 
+  function currentInspectRow() {
+    const rows = currentDisplayRows();
+    if (!state.inspect.active || state.inspect.rowIndex < 0) return null;
+    return rows[state.inspect.rowIndex] || null;
+  }
+
+  function heroQuote() {
+    const board = currentBoard();
+    const kline = currentKline();
+    if (state.indexKey === 'top10') return { price: null, changePct: null, changeValue: null, preClose: null };
+    if (state.inspect.active) return inspectQuote(kline, board?.session, currentInspectRow());
+    return liveQuote(kline, board?.session);
+  }
+
+  function heroBadge() {
+    const board = currentBoard();
+    const kline = currentKline();
+    if (state.inspect.active) return inspectClockLabel(currentInspectRow()?.ts);
+    return sessionBadge({ session: board?.session, sessionLabel: board?.sessionLabel, payload: kline });
+  }
+
   function renderHero() {
     const board = currentBoard();
     const kline = currentKline();
-    const quote = state.indexKey === 'top10'
-      ? { price: null, changePct: null, changeValue: null, preClose: null }
-      : indexQuote(kline, board?.session);
-    const badge = sessionBadge({ session: board?.session, sessionLabel: board?.sessionLabel, payload: kline });
-    const live = Boolean(board?.marketOpen) && board?.session !== 'closed';
+    const quote = heroQuote();
+    const badge = heroBadge();
+    const live = Boolean(board?.marketOpen) && board?.session !== 'closed' && !state.inspect.active;
     return `
       <section class="hero" data-view="hero">
         <div class="hero-row">
@@ -257,11 +316,11 @@ export function mountApp(root: HTMLElement) {
             <div class="kicker">${INDEX_SHORT[state.indexKey]} · ${PERIOD_NAMES[state.period]}${state.days > 1 ? ` · ${state.days}日` : ''}</div>
             <h1>${INDEX_NAMES[state.indexKey]}</h1>
           </div>
-          <span class="badge ${live ? 'live' : ''}" data-badge="session">${badge}</span>
+          <span class="badge ${live ? 'live' : ''} ${state.inspect.active ? 'inspect' : ''}" data-badge="session" id="sessionBadge">${badge}</span>
         </div>
         <div class="quote">
-          <div class="price ${metricClass(quote.changePct)}">${state.indexKey === 'top10' ? `${board?.constituentCount ?? 15} 只` : formatPrice(quote.price)}</div>
-          <div class="chg ${metricClass(quote.changePct)}">${state.indexKey === 'top10' ? '按总市值排序' : `${formatChange(quote.changeValue)}  ${formatPct(quote.changePct)}`}</div>
+          <div class="price ${metricClass(quote.changePct)}" id="heroPrice">${state.indexKey === 'top10' ? `${board?.constituentCount ?? 15} 只` : formatPrice(quote.price)}</div>
+          <div class="chg ${metricClass(quote.changePct)}" id="heroChange">${state.indexKey === 'top10' ? '按总市值排序' : `${formatChange(quote.changeValue)}  ${formatPct(quote.changePct)}`}</div>
         </div>
         <div class="meta-grid">
           <div><b>上涨</b><strong>${kline?.advances ?? '--'}</strong></div>
@@ -271,6 +330,158 @@ export function mountApp(root: HTMLElement) {
         </div>
       </section>
     `;
+  }
+
+  function renderScrubber() {
+    const rows = state.detail?.kline?.rows || currentKline()?.rows || [];
+    const bounds = currentDisplayBounds();
+    const start = sessionTimeLabel(rows[0]?.ts ?? bounds?.start);
+    const end = sessionTimeLabel(rows.at(-1)?.ts ?? bounds?.end);
+    const ticks = Array.from({ length: DEFAULT_TICK_COUNT }, (_, index) => {
+      const major = index % 6 === 0;
+      return `<i class="${major ? 'major' : 'minor'}" style="left:${(index / (DEFAULT_TICK_COUNT - 1)) * 100}%"></i>`;
+    }).join('');
+    const ratio = state.inspect.active ? state.inspect.ratio : 1;
+    return `
+      <div class="scrubber" id="timeScrubber" data-no-swipe data-view="scrubber">
+        <span class="scrub-time" id="scrubStart">${start}</span>
+        <div class="scrub-track">
+          <div class="scrub-rail"></div>
+          <div class="scrub-fill" style="width:${ratio * 100}%"></div>
+          ${ticks}
+          <div class="scrub-cursor ${state.inspect.active ? 'active' : ''}" style="left:${ratio * 100}%"></div>
+        </div>
+        <span class="scrub-time" id="scrubEnd">${end}</span>
+      </div>
+    `;
+  }
+
+  function paintInspect() {
+    const quote = heroQuote();
+    const badge = root.querySelector<HTMLElement>('#sessionBadge');
+    const price = root.querySelector<HTMLElement>('#heroPrice');
+    const change = root.querySelector<HTMLElement>('#heroChange');
+    const cursors = [...root.querySelectorAll<HTMLElement>('.scrub-cursor')];
+    const fills = [...root.querySelectorAll<HTMLElement>('.scrub-fill')];
+    if (badge) {
+      badge.textContent = heroBadge();
+      badge.classList.toggle('inspect', state.inspect.active);
+      badge.classList.toggle('live', Boolean(currentBoard()?.marketOpen) && currentBoard()?.session !== 'closed' && !state.inspect.active);
+    }
+    if (price && state.indexKey !== 'top10') {
+      price.textContent = formatPrice(quote.price);
+      price.className = `price ${metricClass(quote.changePct)}`;
+    }
+    if (change && state.indexKey !== 'top10') {
+      change.textContent = `${formatChange(quote.changeValue)}  ${formatPct(quote.changePct)}`;
+      change.className = `chg ${metricClass(quote.changePct)}`;
+    }
+    const ratio = state.inspect.active ? state.inspect.ratio : 1;
+    cursors.forEach((node) => {
+      node.style.left = `${ratio * 100}%`;
+      node.classList.toggle('active', state.inspect.active);
+    });
+    fills.forEach((node) => {
+      node.style.width = `${ratio * 100}%`;
+    });
+    state.crosshair = state.inspect.active ? state.inspect.rowIndex : null;
+    paintCharts();
+  }
+
+  function ratioFromPointer(track: HTMLElement, clientX: number) {
+    const rect = track.getBoundingClientRect();
+    return (clientX - rect.left) / Math.max(1, rect.width);
+  }
+
+  async function onDetentCross() {
+    await hapticTick();
+    if (state.settings.scrubberSound) playRatchetClick();
+  }
+
+  function applyInspectRatio(ratio: number, withFeedback: boolean) {
+    const rows = currentDisplayRows();
+    if (!rows.length) return;
+    const moved = moveInspect(state.inspect, rows, currentDisplayBounds(), ratio);
+    state.inspect = moved.state;
+    paintInspect();
+    if (withFeedback && moved.crossed) void onDetentCross();
+  }
+
+  function releaseInspect() {
+    if (!state.inspect.active && state.crosshair == null) return;
+    const from = state.inspect.ratio;
+    state.inspect = endInspect();
+    state.crosshair = null;
+    paintInspect();
+    const cursors = [...root.querySelectorAll<HTMLElement>('.scrub-cursor')];
+    const fills = [...root.querySelectorAll<HTMLElement>('.scrub-fill')];
+    if (!cursors.length) return;
+    window.cancelAnimationFrame(springFrame);
+    const started = performance.now();
+    const duration = 280;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - started) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const ratio = from + (1 - from) * eased;
+      cursors.forEach((node) => {
+        node.style.left = `${ratio * 100}%`;
+      });
+      fills.forEach((node) => {
+        node.style.width = `${ratio * 100}%`;
+      });
+      if (t < 1) springFrame = window.requestAnimationFrame(step);
+    };
+    springFrame = window.requestAnimationFrame(step);
+  }
+
+  function applyPreviewScrub() {
+    if (previewScrub == null || state.tab !== 'market') return;
+    const ratio = Number(previewScrub);
+    if (!Number.isFinite(ratio)) return;
+    const rows = currentDisplayRows();
+    if (!rows.length) return;
+    state.inspect = beginInspect(rows, currentDisplayBounds(), ratio);
+    paintInspect();
+  }
+
+  function bindScrubber() {
+    root.querySelectorAll<HTMLElement>('.scrub-track').forEach((track) => {
+      const start = async (clientX: number) => {
+        swipeLocked = true;
+        window.cancelAnimationFrame(springFrame);
+        await unlockClickAudio();
+        applyInspectRatio(ratioFromPointer(track, clientX), false);
+      };
+      const move = (clientX: number) => {
+        if (!state.inspect.active) return;
+        applyInspectRatio(ratioFromPointer(track, clientX), true);
+      };
+      const end = () => {
+        swipeLocked = false;
+        releaseInspect();
+      };
+      track.onpointerdown = (event) => {
+        track.setPointerCapture(event.pointerId);
+        void start(event.clientX);
+      };
+      track.onpointermove = (event) => {
+        if (event.buttons || state.inspect.active) move(event.clientX);
+      };
+      track.onpointerup = end;
+      track.onpointercancel = end;
+      track.ontouchstart = (event) => {
+        event.stopPropagation();
+        void start(event.touches[0].clientX);
+      };
+      track.ontouchmove = (event) => {
+        event.stopPropagation();
+        move(event.touches[0].clientX);
+      };
+      track.ontouchend = (event) => {
+        event.stopPropagation();
+        end();
+      };
+    });
   }
 
   function renderMarket() {
@@ -285,15 +496,19 @@ export function mountApp(root: HTMLElement) {
         ${PERIOD_KEYS.map((key) => `<button class="chip ${state.days === 1 && key === state.period ? 'active' : ''}" data-period="${key}">${PERIOD_NAMES[key]}</button>`).join('')}
         ${[2, 3, 5, 10].map((days) => `<button class="chip ${state.days === days ? 'active' : ''}" data-days="${days}">${days}日</button>`).join('')}
       </div>
-      <section class="chart-card">
+      <section class="chart-card" data-no-swipe>
         <div class="chart-toolbar">
-          <span>${state.indexKey === 'top10' ? '市值前十五无独立指数分时，点成分股看走势' : '长按十字准星查价'}</span>
-          <button class="chip" data-action="landscape">横屏</button>
+          <span>${state.indexKey === 'top10' ? '市值前十五无独立指数分时，点成分股看走势' : '拖动下方刻度条回看分时'}</span>
+          <div class="toolbar-right">
+            ${state.indexKey === 'top10' ? '' : chartModeToggle()}
+            <button class="chip" data-action="landscape">横屏</button>
+          </div>
         </div>
-        <div class="chart-wrap">
+        <div class="chart-wrap" data-no-swipe>
           <canvas id="marketChart"></canvas>
           <div class="crosshair-tip" id="crosshairTip" hidden></div>
         </div>
+        ${state.indexKey === 'top10' ? '' : renderScrubber()}
       </section>
       <div class="chip-row">
         <button class="chip ${state.sortMode === 'change' ? 'active' : ''}" data-sort="change">涨跌幅</button>
@@ -458,6 +673,7 @@ export function mountApp(root: HTMLElement) {
           <input id="refreshMs" type="number" value="${state.settings.refreshMs}" />
           <div class="switch"><span>启用提醒</span><button class="toggle ${state.settings.alertsEnabled ? 'on' : ''}" data-toggle="alertsEnabled"><i></i></button></div>
           <div class="switch"><span>原生通知</span><button class="toggle ${state.settings.notifyEnabled ? 'on' : ''}" data-toggle="notifyEnabled"><i></i></button></div>
+          <div class="switch"><span>机械滑条音效</span><button class="toggle ${state.settings.scrubberSound ? 'on' : ''}" data-toggle="scrubberSound"><i></i></button></div>
           <button class="primary" data-action="save-settings">保存设置</button>
         </div>
       </div>
@@ -492,7 +708,7 @@ export function mountApp(root: HTMLElement) {
           ${PERIOD_KEYS.map((key) => `<button class="chip ${key === period ? 'active' : ''}" data-detail-period="${key}">${PERIOD_NAMES[key]}</button>`).join('')}
         </div>
         <section class="chart-card">
-          <div class="chart-toolbar"><span>VWAP · 长按查价</span><span class="tiny">${kline?.rows.length || 0} 点</span></div>
+          <div class="chart-toolbar"><span>VWAP · 长按查价</span>${chartModeToggle()}</div>
           <div class="chart-wrap"><canvas id="detailChart"></canvas><div class="crosshair-tip" id="detailTip" hidden></div></div>
         </section>
         <div class="panel">
@@ -512,9 +728,13 @@ export function mountApp(root: HTMLElement) {
       <div class="land-page" data-view="landscape">
         <div class="chart-toolbar">
           <b>${title}</b>
-          <button class="chip" data-action="exit-landscape">退出横屏</button>
+          <div class="toolbar-right">
+            ${chartModeToggle()}
+            <button class="chip" data-action="exit-landscape">退出横屏</button>
+          </div>
         </div>
         <div class="land-chart"><canvas id="landChart"></canvas><div class="crosshair-tip" id="landTip" hidden></div></div>
+        ${state.indexKey === 'top10' && !state.detail ? '' : renderScrubber()}
       </div>
     `;
   }
@@ -539,31 +759,34 @@ export function mountApp(root: HTMLElement) {
     const quote = indexQuote(kline, currentBoard()?.session);
     const marketCanvas = root.querySelector<HTMLCanvasElement>('#marketChart');
     if (marketCanvas && kline) {
-      drawMarketChart(marketCanvas, kline.rows, kline.bounds, {
+      drawMarketChart(marketCanvas, currentDisplayRows(), kline.bounds, {
         colorMode: state.settings.colorMode,
         preClose: quote.preClose,
-        crosshairIndex: state.crosshair
+        mode: state.chartMode,
+        crosshairIndex: state.inspect.active ? state.inspect.rowIndex : state.crosshair
       });
     }
     const detailCanvas = root.querySelector<HTMLCanvasElement>('#detailChart');
     if (detailCanvas && state.detail?.kline) {
-      drawMarketChart(detailCanvas, state.detail.kline.rows, state.detail.kline.bounds, {
+      drawMarketChart(detailCanvas, displayRows(state.detail.kline.rows, state.chartMode), state.detail.kline.bounds, {
         colorMode: state.settings.colorMode,
         preClose: state.detail.stock.prevClose,
-        vwap: true,
+        vwap: state.chartMode === 'line',
+        mode: state.chartMode,
         crosshairIndex: state.crosshair
       });
     }
     const landCanvas = root.querySelector<HTMLCanvasElement>('#landChart');
     if (landCanvas) {
-      const rows = state.detail?.kline?.rows || kline?.rows || [];
+      const rows = displayRows(state.detail?.kline?.rows || kline?.rows || [], state.chartMode);
       const bounds = state.detail?.kline?.bounds || kline?.bounds || null;
       const pre = state.detail ? state.detail.stock.prevClose : quote.preClose;
       drawMarketChart(landCanvas, rows, bounds, {
         colorMode: state.settings.colorMode,
         preClose: pre,
-        vwap: Boolean(state.detail),
-        crosshairIndex: state.crosshair
+        vwap: Boolean(state.detail) && state.chartMode === 'line',
+        mode: state.chartMode,
+        crosshairIndex: state.inspect.active ? state.inspect.rowIndex : state.crosshair
       });
     }
   }
@@ -578,11 +801,13 @@ export function mountApp(root: HTMLElement) {
       state.crosshair = index;
       if (tip) {
         tip.hidden = false;
-        tip.textContent = crosshairLabel(hit);
+        tip.textContent = crosshairLabel(hit, state.chartMode);
       }
       paintCharts();
     };
     canvas.ontouchstart = (event) => {
+      swipeLocked = true;
+      event.stopPropagation();
       const touch = event.touches[0];
       timer = window.setTimeout(() => {
         haptic();
@@ -590,11 +815,14 @@ export function mountApp(root: HTMLElement) {
       }, 280);
     };
     canvas.ontouchmove = (event) => {
+      event.stopPropagation();
       if (state.crosshair == null) return;
       show(event.touches[0].clientX);
     };
-    canvas.ontouchend = () => {
+    canvas.ontouchend = (event) => {
+      event.stopPropagation();
       window.clearTimeout(timer);
+      swipeLocked = false;
     };
     canvas.onmousedown = (event) => show(event.clientX);
     canvas.onmousemove = (event) => {
@@ -639,19 +867,29 @@ export function mountApp(root: HTMLElement) {
     `;
 
     bind();
+    bindScrubber();
     paintHeatmap();
     paintCharts();
+    if (state.inspect.active) paintInspect();
     const kline = currentKline();
     const quote = indexQuote(kline, currentBoard()?.session);
-    bindChart(root.querySelector('#marketChart'), root.querySelector('#crosshairTip'), kline?.rows || [], kline?.bounds || null, quote.preClose);
+    bindChart(root.querySelector('#marketChart'), root.querySelector('#crosshairTip'), currentDisplayRows(), kline?.bounds || null, quote.preClose);
     if (state.detail?.kline) {
-      bindChart(root.querySelector('#detailChart'), root.querySelector('#detailTip'), state.detail.kline.rows, state.detail.kline.bounds, state.detail.stock.prevClose);
+      bindChart(root.querySelector('#detailChart'), root.querySelector('#detailTip'), displayRows(state.detail.kline.rows, state.chartMode), state.detail.kline.bounds, state.detail.stock.prevClose);
     }
     if (state.landscape) {
-      const rows = state.detail?.kline?.rows || kline?.rows || [];
+      const rows = displayRows(state.detail?.kline?.rows || kline?.rows || [], state.chartMode);
       const bounds = state.detail?.kline?.bounds || kline?.bounds || null;
       bindChart(root.querySelector('#landChart'), root.querySelector('#landTip'), rows, bounds, state.detail ? state.detail.stock.prevClose : quote.preClose);
     }
+    root.querySelectorAll<HTMLElement>('[data-chart-mode]').forEach((el) => {
+      el.onclick = () => {
+        state.chartMode = el.dataset.chartMode as ChartMode;
+        state.inspect = createInspectState();
+        state.crosshair = null;
+        render();
+      };
+    });
   }
 
   function bind() {
@@ -771,7 +1009,7 @@ export function mountApp(root: HTMLElement) {
     });
     root.querySelectorAll<HTMLElement>('[data-toggle]').forEach((el) => {
       el.onclick = () => {
-        const key = el.dataset.toggle as 'alertsEnabled' | 'notifyEnabled';
+        const key = el.dataset.toggle as 'alertsEnabled' | 'notifyEnabled' | 'scrubberSound';
         state.settings = { ...state.settings, [key]: !state.settings[key] };
         saveSettings(state.settings);
         render();
@@ -790,11 +1028,16 @@ export function mountApp(root: HTMLElement) {
     const market = root.querySelector('main');
     if (market) {
       market.ontouchstart = (event) => {
+        const target = event.target as HTMLElement | null;
+        swipeLocked = Boolean(target?.closest('[data-no-swipe]'));
         touchX = event.touches[0].clientX;
       };
       market.ontouchend = (event) => {
+        const target = event.target as HTMLElement | null;
+        const blocked = swipeLocked || Boolean(target?.closest('[data-no-swipe]')) || state.inspect.active;
+        swipeLocked = false;
         const dx = event.changedTouches[0].clientX - touchX;
-        if (Math.abs(dx) < 70 || state.tab !== 'market' || state.detail) return;
+        if (blocked || Math.abs(dx) < 70 || state.tab !== 'market' || state.detail) return;
         const index = INDEX_KEYS.indexOf(state.indexKey);
         if (dx < 0 && index < INDEX_KEYS.length - 1) setIndex(INDEX_KEYS[index + 1]);
         if (dx > 0 && index > 0) setIndex(INDEX_KEYS[index - 1]);
