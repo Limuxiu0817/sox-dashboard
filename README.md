@@ -68,7 +68,9 @@
 
 启动时先读 `data/index_daily_closes.json`，每个指数最多保留 60 个交易日，更新时原子替换文件。缺失时 1 分钟后可重试。单个来源失败和全部尝试后仍有缺口时输出 `[指数日收盘价]` 告警，按指数和来源分别限频，每 5 分钟最多一次。图表可按成分股收益估算缺失值，估算值不会写入日收盘价缓存。
 
-运行 `node test/index-trend-quality.js` 和 `node test/index-daily-closes.js` 可检查分时快照、回退、重启和多日校准。富途虚拟环境中可运行 `python -m unittest test.futu_index_daily` 检查 OpenD 调用参数。
+SOX / NDX 的规范多日曲线缓存在内存中，并原子写入 `data/index_canonical_multiday.json.gz`。启动时先加载该文件。缓存过期、美东日期切换或超过 30 分钟空闲后，`/api/index-kline` 先返回上一份可用曲线，再在后台用完整重试和较长上游超时重建。真正冷启动时前台最多等待约 1.5–2.5 秒，然后回退到已缓存的成分股历史或分钟快照。服务每分钟检查一次，在过期前预刷新 `full`、`pre`、`post`、`overnight` 和 `regular`。
+
+运行 `node test/index-trend-quality.js`、`node test/index-daily-closes.js` 和 `node test/index-kline-cache.js` 可检查分时快照、回退、重启、多日校准和冷缓存快速返回。富途虚拟环境中可运行 `python -m unittest test.futu_index_daily` 检查 OpenD 调用参数。
 
 ## 本地检查
 

@@ -5,5 +5,7 @@ __pycache__/
 .pai/
 .screenshots/
 data/*.json
+data/index_canonical_multiday.json.gz
+data/index_canonical_multiday.json.gz.tmp
 server.js.bak-*
 public/*.bak-*

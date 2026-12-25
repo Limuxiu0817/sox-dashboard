@@ -50,17 +50,24 @@ function testSeriesStartsLateIgnoresBaseline() {
 }
 
 function testRolloverArchivesWalkedMinutes() {
-  const stock = {
-    tradeDate: '2026-12-04',
-    minutes: { overnight: [{ timestamp: 1, price: 10 }], pre: [], regular: [], post: [] }
-  };
-  server.rolloverMinuteSeries(stock, '2026-12-05');
-  assert.strictEqual(stock.minutes, null);
-  const archived = server.unpackMinuteSeries(stock.minuteHistory['2026-12-04'].overnight);
-  assert.strictEqual(archived[0].price, 10);
-  assert.strictEqual(server.collectStockMinutePoints(stock, 'overnight')[0].price, 10);
-  server.rolloverMinuteSeries(stock, '2026-12-05');
-  assert.strictEqual(server.unpackMinuteSeries(stock.minuteHistory['2026-12-04'].overnight).length, 1);
+  // pruneMinuteHistory 只保留 20 天，固定时钟避免这个用例随实际日期失效。
+  const realNow = Date.now;
+  Date.now = () => Date.parse('2026-12-05T12:00:00Z');
+  try {
+    const stock = {
+      tradeDate: '2026-12-04',
+      minutes: { overnight: [{ timestamp: 1, price: 10 }], pre: [], regular: [], post: [] }
+    };
+    server.rolloverMinuteSeries(stock, '2026-12-05');
+    assert.strictEqual(stock.minutes, null);
+    const archived = server.unpackMinuteSeries(stock.minuteHistory['2026-12-04'].overnight);
+    assert.strictEqual(archived[0].price, 10);
+    assert.strictEqual(server.collectStockMinutePoints(stock, 'overnight')[0].price, 10);
+    server.rolloverMinuteSeries(stock, '2026-12-05');
+    assert.strictEqual(server.unpackMinuteSeries(stock.minuteHistory['2026-12-04'].overnight).length, 1);
+  } finally {
+    Date.now = realNow;
+  }
 }
 
 function testHistoricalBoundsUseWalkedMinutes() {
