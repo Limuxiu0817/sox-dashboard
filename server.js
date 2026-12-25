@@ -6149,13 +6149,13 @@ function shiftEtDateString(dateStr, offset) {
 }
 
 const CANONICAL_CACHE_LIMIT = 80;
-const CANONICAL_FOREGROUND_WAIT_MS = Math.max(
-  200,
-  Number(process.env.CANONICAL_FOREGROUND_WAIT_MS) || 0
-);
 
 function canonicalForegroundWaitMs(fastMode) {
-  if (CANONICAL_FOREGROUND_WAIT_MS) return CANONICAL_FOREGROUND_WAIT_MS;
+  const raw = process.env.CANONICAL_FOREGROUND_WAIT_MS;
+  if (raw != null && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.max(200, parsed);
+  }
   return fastMode ? 1500 : 2500;
 }
 
@@ -6253,8 +6253,9 @@ let canonicalMultiDayLoaded = false;
 let canonicalMultiDayPersistTimer = null;
 let canonicalMultiDayRefreshRunning = false;
 
-function canonicalMultiDayTtl(period) {
-  return period === 'overnight' ? 60000 : 30 * 60 * 1000;
+function canonicalMultiDayTtl(period, now = Date.now()) {
+  if (period === 'overnight' && overnightWindowOpen(now)) return 60000;
+  return 30 * 60 * 1000;
 }
 
 function canonicalPayloadIsFresh(entry, period, indexKey = entry?.payload?.index) {
@@ -6553,7 +6554,10 @@ function startCanonicalMultiDayRebuild(indexKey, period) {
 async function getCanonicalMultiDayPayload(indexKey, period, options = {}) {
   if (indexKey !== 'ai' && !INDEX_MARKET_SECIDS[indexKey]) return null;
   const wait = options.wait !== false;
-  const boundMs = Math.max(200, Number(options.boundMs) || CANONICAL_FOREGROUND_WAIT_MS);
+  const boundMs =
+    Number(options.boundMs) > 0
+      ? Math.max(200, Number(options.boundMs))
+      : canonicalForegroundWaitMs(options.fast !== false);
   const key = canonicalMultiDayKey(indexKey, period);
   const cached = multiDayPayloadCache.get(key);
   if (canonicalPayloadIsFresh(cached, period, indexKey)) return cached.payload;
@@ -8469,6 +8473,8 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     persistCanonicalMultiDayCacheSync,
     refreshCanonicalMultiDayCaches,
     lookupCanonicalMultiDayEntry,
+    canonicalForegroundWaitMs,
+    canonicalMultiDayTtl,
     getIndexHistoryMap,
     getAiHistoryMap,
     initContexts,

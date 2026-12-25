@@ -230,6 +230,46 @@ async function testDiskPersistence() {
   await waitForIdle();
 }
 
+function testForegroundWaitDefaultsAndOverride() {
+  const previous = process.env.CANONICAL_FOREGROUND_WAIT_MS;
+  try {
+    delete process.env.CANONICAL_FOREGROUND_WAIT_MS;
+    assert.equal(server.canonicalForegroundWaitMs(true), 1500);
+    assert.equal(server.canonicalForegroundWaitMs(false), 2500);
+    process.env.CANONICAL_FOREGROUND_WAIT_MS = '400';
+    assert.equal(server.canonicalForegroundWaitMs(true), 400);
+    assert.equal(server.canonicalForegroundWaitMs(false), 400);
+    process.env.CANONICAL_FOREGROUND_WAIT_MS = '50';
+    assert.equal(server.canonicalForegroundWaitMs(true), 200);
+    process.env.CANONICAL_FOREGROUND_WAIT_MS = '0';
+    assert.equal(server.canonicalForegroundWaitMs(true), 1500);
+    process.env.CANONICAL_FOREGROUND_WAIT_MS = '';
+    assert.equal(server.canonicalForegroundWaitMs(false), 2500);
+  } finally {
+    if (previous == null) delete process.env.CANONICAL_FOREGROUND_WAIT_MS;
+    else process.env.CANONICAL_FOREGROUND_WAIT_MS = previous;
+  }
+}
+
+function testOvernightTtlOnlyWhenWindowOpen() {
+  const previous = now;
+  try {
+    now = saturday;
+    assert.equal(server.canonicalMultiDayTtl('overnight'), 30 * 60 * 1000);
+    assert.equal(server.canonicalMultiDayTtl('full'), 30 * 60 * 1000);
+    now = christmas;
+    assert.equal(server.canonicalMultiDayTtl('overnight'), 30 * 60 * 1000);
+    now = et('2026-12-21T10:00');
+    assert.equal(server.canonicalMultiDayTtl('overnight'), 30 * 60 * 1000);
+    now = et('2026-12-20T21:00');
+    assert.equal(server.canonicalMultiDayTtl('overnight'), 60000);
+    now = et('2026-12-21T21:30');
+    assert.equal(server.canonicalMultiDayTtl('overnight'), 60000);
+  } finally {
+    now = previous;
+  }
+}
+
 async function testFastModeDoesNotBlockOnHoliday() {
   now = christmas;
   historyDelayMs = 2500;
@@ -278,6 +318,8 @@ async function main() {
   };
   global.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
   try {
+    testForegroundWaitDefaultsAndOverride();
+    testOvernightTtlOnlyWhenWindowOpen();
     await testStaleWhileRevalidate();
     await testEtDateRolloverReuse();
     await testBoundedColdCacheFallback();
