@@ -1,0 +1,58 @@
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const { sanitizeRule, evaluateAlerts, recordPrices } = require('../src/shared/alerts');
+
+const snapshot = {
+  session: 'closed',
+  boards: {
+    sox: {
+      displayQuote: { price: 9743.25, changePct: -0.9 },
+      data: {
+        stocks: [{ symbol: 'NVDA', name: '英伟达', full: { price: 141.83, changePct: 0.72 } }]
+      }
+    }
+  }
+};
+
+describe('price and volatility alerts', () => {
+  it('fires change-percent rules against official closed-market quotes', () => {
+    const rule = sanitizeRule({
+      targetType: 'index',
+      index: 'sox',
+      kind: 'change_pct',
+      threshold: 0.5,
+      cooldownMs: 60000
+    });
+    const result = evaluateAlerts({ rules: [rule], log: [] }, snapshot, { now: 1000 });
+    assert.equal(result.events.length, 1);
+    assert.match(result.events[0].body, /涨跌幅/);
+    assert.equal(result.store.log.length, 1);
+  });
+
+  it('honors cooldown to avoid repeated notifications', () => {
+    const rule = sanitizeRule({
+      targetType: 'stock',
+      index: 'sox',
+      symbol: 'NVDA',
+      kind: 'price_above',
+      threshold: 140,
+      cooldownMs: 60000,
+      lastTriggeredAt: 1000
+    });
+    const blocked = evaluateAlerts({ rules: [rule], log: [] }, snapshot, { now: 2000 });
+    const allowed = evaluateAlerts({ rules: [rule], log: [] }, snapshot, { now: 70000 });
+    assert.equal(blocked.events.length, 0);
+    assert.equal(allowed.events.length, 1);
+  });
+
+  it('detects short-term surges from recorded price history while the market is open', () => {
+    const openSnapshot = { ...snapshot, session: 'regular' };
+    let history = recordPrices({}, { boards: { sox: { displayQuote: { price: 100 }, data: { stocks: [] } } } }, 1000);
+    history = recordPrices(history, { boards: { sox: { displayQuote: { price: 103 }, data: { stocks: [] } } } }, 20000);
+    const rule = sanitizeRule({ targetType: 'index', index: 'sox', kind: 'surge', threshold: 2 });
+    const live = evaluateAlerts({ rules: [rule], log: [] }, openSnapshot, { history, now: 20000 });
+    const closed = evaluateAlerts({ rules: [rule], log: [] }, snapshot, { history, now: 20000 });
+    assert.equal(live.events.length, 1);
+    assert.equal(closed.events.length, 0);
+  });
+});

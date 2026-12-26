@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>零点波动</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body class="theme-us">
+    <div class="app">
+      <header class="titlebar">
+        <div class="titlebar-brand">
+          <img src="../../assets/zero-point-wave-avatar.png" alt="" width="22" height="22" />
+          <strong>零点波动</strong>
+          <span class="titlebar-sub">桌面终端 v2 预览</span>
+        </div>
+        <div class="titlebar-status">
+          <span class="session-pill" id="sessionPill">休市</span>
+          <span class="replay-pill" id="replayPill" hidden>休市回放</span>
+          <span class="conn-dot" id="connDot" title="连接状态"></span>
+          <span class="conn-text" id="connText">读取中</span>
+          <span class="clocks" id="clocks">美东 -- · 北京 --</span>
+        </div>
+        <div class="titlebar-actions">
+          <button class="icon-btn alert-btn" id="alertBtn" type="button" title="异动提醒">🔔<i id="alertBadge" hidden>0</i></button>
+          <button class="icon-btn" id="briefBtn" type="button" title="盯盘简报">▤</button>
+          <button class="icon-btn" id="immersiveBtn" type="button" title="放大盯盘">⛶</button>
+          <button class="icon-btn" id="pinBtn" type="button" title="窗口置顶">📌</button>
+          <button class="icon-btn" id="miniBtn" type="button" title="迷你盯盘">▣</button>
+          <button class="icon-btn" id="settingsBtn" type="button" title="设置">⚙</button>
+          <button class="win-btn" id="minBtn" type="button" title="最小化">—</button>
+          <button class="win-btn" id="maxBtn" type="button" title="最大化">□</button>
+          <button class="win-btn close" id="closeBtn" type="button" title="关闭">×</button>
+        </div>
+      </header>
+
+      <div class="alert-banner" id="alertBanner" hidden></div>
+
+      <div class="shell">
+        <nav class="rail" aria-label="榜单">
+          <button class="rail-btn active" data-board="sox" type="button"><b>SOX</b><span>费城半导体</span></button>
+          <button class="rail-btn" data-board="ndx" type="button"><b>NDX</b><span>纳斯达克 100</span></button>
+          <button class="rail-btn" data-board="ai" type="button"><b>AI</b><span>AI 主线</span></button>
+          <button class="rail-btn" data-board="top10" type="button"><b>TOP15</b><span>市值前十五</span></button>
+          <button class="rail-btn" data-view="watchlist" type="button"><b>自选</b><span>自选盯盘</span></button>
+          <button class="rail-btn" data-view="heatmap" type="button"><b>热力</b><span>板块热力图</span></button>
+          <button class="rail-btn" data-view="contribution" type="button"><b>贡献</b><span>权重贡献</span></button>
+          <button class="rail-btn" data-view="alerts" type="button"><b>提醒</b><span>异动到价</span></button>
+          <button class="rail-btn" data-view="brief" type="button"><b>简报</b><span>分享卡片</span></button>
+          <div class="rail-spacer"></div>
+          <button class="rail-btn ghost" id="railMini" type="button"><b>迷你</b><span>盯盘浮窗</span></button>
+          <button class="rail-btn ghost" id="railSettings" type="button"><b>设置</b><span>本地偏好</span></button>
+        </nav>
+
+        <main class="workspace" id="boardView">
+          <section class="kpi-strip" id="kpiStrip">
+            <div class="kpi-hero">
+              <div class="kpi-kicker" id="boardKicker">SOX · 全天</div>
+              <div class="kpi-name" id="boardName">费城半导体指数</div>
+              <div class="kpi-price-row">
+                <strong id="kpiPrice">--</strong>
+                <span id="kpiChangePct" class="flat">--</span>
+                <span id="kpiChangeVal" class="flat">--</span>
+              </div>
+              <div class="kpi-source" id="kpiSource">正在读取指数分时</div>
+            </div>
+            <div class="kpi-grid">
+              <div><b>最高</b><strong id="kpiHigh">--</strong></div>
+              <div><b>最低</b><strong id="kpiLow">--</strong></div>
+              <div><b>开盘</b><strong id="kpiOpen">--</strong></div>
+              <div><b>均价</b><strong id="kpiAvg">--</strong></div>
+              <div><b>昨收</b><strong id="kpiPrev">--</strong></div>
+              <div><b>振幅</b><strong id="kpiAmp">--</strong></div>
+              <div><b>52周最高</b><strong id="kpiYearHigh">--</strong></div>
+              <div><b>52周最低</b><strong id="kpiYearLow">--</strong></div>
+              <div><b>上涨</b><strong id="kpiAdv" class="positive">--</strong></div>
+              <div><b>下跌</b><strong id="kpiDec" class="negative">--</strong></div>
+              <div><b>平盘</b><strong id="kpiUnch">--</strong></div>
+              <div><b>成分</b><strong id="kpiCount">--</strong></div>
+            </div>
+            <div class="kpi-weight" id="kpiWeight">权重来源 --</div>
+          </section>
+
+          <section class="chart-panel" id="chartPanel">
+            <div class="chart-toolbar">
+              <div class="seg" id="periodSeg">
+                <button type="button" data-period="pre">盘前</button>
+                <button type="button" data-period="regular">盘中</button>
+                <button type="button" data-period="post">盘后</button>
+                <button type="button" data-period="overnight">夜盘</button>
+                <button type="button" data-period="full" class="active">全天</button>
+              </div>
+              <div class="seg" id="daySeg">
+                <button type="button" data-days="1" class="active">分时</button>
+                <button type="button" data-days="2">2日</button>
+                <button type="button" data-days="3">3日</button>
+                <button type="button" data-days="5">5日</button>
+                <button type="button" data-days="10">10日</button>
+              </div>
+              <div class="chart-legend">
+                <span>VWAP <b id="indexVwap">--</b></span>
+                <span>高 <b id="indexHighMark">--</b></span>
+                <span>低 <b id="indexLowMark">--</b></span>
+              </div>
+            </div>
+            <div class="notice" id="marketNotice" hidden></div>
+            <div class="chart-shell">
+              <canvas id="indexChart"></canvas>
+              <div class="chart-tooltip" id="indexTooltip" hidden></div>
+              <div class="chart-empty" id="indexChartEmpty">正在读取指数分时…</div>
+            </div>
+            <div class="chart-axis"><span id="chartStart">--:--</span><span>美东 · 十字准星查价</span><span id="chartEnd">--:--</span></div>
+          </section>
+
+          <section class="table-panel">
+            <div class="table-toolbar">
+              <strong id="tableTitle">成分股</strong>
+              <input id="searchInput" type="search" placeholder="搜索代码 / 名称 / 行业" />
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th></th>
+                    <th>#</th>
+                    <th>代码 / 名称</th>
+                    <th class="sortable" data-sort="price">价格</th>
+                    <th class="sortable" data-sort="changePct">涨跌幅</th>
+                    <th class="sortable" data-sort="indexWeight">权重 %</th>
+                    <th class="sortable" data-sort="marketCap">市值</th>
+                    <th>行业</th>
+                  </tr>
+                </thead>
+                <tbody id="tableBody">
+                  <tr><td colspan="8" class="empty">正在读取行情…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </main>
+
+        <main class="workspace feature-view" id="watchView" hidden>
+          <section class="table-panel">
+            <div class="table-toolbar"><strong>自选盯盘</strong><span class="muted">点击星标可取消收藏</span></div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th></th><th>榜单</th><th>代码 / 名称</th><th>价格</th><th>涨跌幅</th><th>权重 %</th><th>行业</th></tr></thead>
+                <tbody id="watchBody"><tr><td colspan="7" class="empty">还没有自选，可在成分股表点星标</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+        </main>
+
+        <main class="workspace feature-view" id="heatmapView" hidden>
+          <section class="chart-panel heatmap-panel">
+            <div class="chart-toolbar">
+              <strong id="heatmapTitle">板块热力图</strong>
+              <div class="seg" id="heatMetricSeg">
+                <button type="button" data-metric="weight" class="active">按权重</button>
+                <button type="button" data-metric="marketCap">按市值</button>
+              </div>
+            </div>
+            <div class="heatmap-shell">
+              <canvas id="heatmapCanvas"></canvas>
+              <div class="chart-tooltip" id="heatmapTooltip" hidden></div>
+            </div>
+          </section>
+        </main>
+
+        <main class="workspace feature-view" id="contribView" hidden>
+          <section class="chart-panel">
+            <div class="chart-toolbar"><strong id="contribTitle">权重贡献排行</strong><span class="muted">贡献 = 权重 × 涨跌幅</span></div>
+            <div class="contrib-shell"><canvas id="contribCanvas"></canvas></div>
+            <div class="contrib-lists">
+              <div><h3>Top 拉升</h3><ol id="contribLeaders"></ol></div>
+              <div><h3>Top 拖累</h3><ol id="contribLaggards"></ol></div>
+            </div>
+          </section>
+        </main>
+
+        <main class="workspace feature-view" id="alertsView" hidden>
+          <section class="table-panel alerts-panel">
+            <form class="alert-form" id="alertForm">
+              <select id="alertTargetType"><option value="index">指数</option><option value="stock">成分股</option></select>
+              <select id="alertIndex">
+                <option value="sox">SOX</option><option value="ndx">NDX</option><option value="ai">AI</option><option value="top10">TOP15</option>
+              </select>
+              <input id="alertSymbol" placeholder="股票代码，如 NVDA" />
+              <select id="alertKind">
+                <option value="price_above">价格上破</option>
+                <option value="price_below">价格下破</option>
+                <option value="change_pct">涨跌幅阈值</option>
+                <option value="surge">短时急拉</option>
+                <option value="plunge">短时急跌</option>
+              </select>
+              <input id="alertThreshold" type="number" step="0.1" value="3" />
+              <button type="submit">添加规则</button>
+            </form>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>对象</th><th>规则</th><th>阈值</th><th>冷却</th><th></th></tr></thead>
+                <tbody id="alertRulesBody"></tbody>
+              </table>
+            </div>
+            <div class="table-toolbar"><strong>触发日志</strong></div>
+            <div class="table-wrap"><table><tbody id="alertLogBody"></tbody></table></div>
+          </section>
+        </main>
+
+        <main class="workspace feature-view" id="briefView" hidden>
+          <section class="brief-panel">
+            <div class="brief-copy">
+              <div class="table-toolbar">
+                <strong>盯盘简报</strong>
+                <button type="button" id="copyBriefBtn">复制文字</button>
+                <button type="button" id="copyCardBtn">复制图片</button>
+                <button type="button" id="saveCardBtn">导出 PNG</button>
+              </div>
+              <pre id="briefText">正在生成简报…</pre>
+            </div>
+            <div class="brief-card-wrap">
+              <canvas id="shareCard"></canvas>
+            </div>
+          </section>
+        </main>
+
+        <aside class="inspector" id="inspector">
+          <div class="inspector-head">
+            <div>
+              <div class="insp-symbol" id="inspSymbol">选择成分股</div>
+              <div class="insp-name" id="inspName">点击左侧表格查看走势</div>
+            </div>
+            <div>
+              <button class="icon-btn" id="inspStar" type="button" title="加入自选">☆</button>
+              <button class="icon-btn" id="inspClose" type="button" title="收起">⟩</button>
+            </div>
+          </div>
+          <div class="insp-quote">
+            <strong id="inspPrice">--</strong>
+            <span id="inspChange" class="flat">--</span>
+            <span id="inspChangeVal" class="flat">--</span>
+          </div>
+          <div class="insp-meta" id="inspMeta">昨收 -- · 市值 -- · 权重 --</div>
+          <div class="seg" id="inspPeriodSeg">
+            <button type="button" data-period="pre">盘前</button>
+            <button type="button" data-period="regular">盘中</button>
+            <button type="button" data-period="post">盘后</button>
+            <button type="button" data-period="overnight">夜盘</button>
+            <button type="button" data-period="full" class="active">全天</button>
+          </div>
+          <div class="insp-stats">
+            <span>VWAP <b id="inspVwap">--</b></span>
+            <span>高 <b id="inspHigh">--</b></span>
+            <span>低 <b id="inspLow">--</b></span>
+          </div>
+          <div class="chart-shell inspector-chart">
+            <canvas id="stockChart"></canvas>
+            <div class="chart-tooltip" id="stockTooltip" hidden></div>
+            <div class="chart-empty" id="stockChartEmpty">等待选择股票</div>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <div class="settings-backdrop" id="settingsBackdrop" hidden>
+      <form class="settings-card" id="settingsForm">
+        <h2>设置</h2>
+        <label>API 地址<input name="apiBaseUrl" id="setApi" /></label>
+        <label>默认榜单
+          <select name="defaultBoard" id="setBoard">
+            <option value="sox">SOX 费城半导体</option>
+            <option value="ndx">NDX 纳斯达克 100</option>
+            <option value="ai">AI 主线</option>
+            <option value="top10">市值前十五</option>
+          </select>
+        </label>
+        <label>涨跌颜色
+          <select name="colorConvention" id="setColor">
+            <option value="us">美股绿涨红跌</option>
+            <option value="cn">A股红涨绿跌</option>
+          </select>
+        </label>
+        <label>活跃刷新间隔（毫秒）<input name="refreshRateMs" id="setRefresh" type="number" min="1000" max="10000" step="100" /></label>
+        <label class="check"><input name="closeToTray" id="setTray" type="checkbox" /> 关闭窗口时最小化到托盘</label>
+        <label class="check"><input name="alwaysOnTop" id="setPin" type="checkbox" /> 窗口置顶</label>
+        <div class="settings-actions">
+          <button type="button" id="settingsCancel">取消</button>
+          <button type="submit">保存</button>
+        </div>
+      </form>
+    </div>
+
+    <script src="../shared/constants.js"></script>
+    <script src="../shared/format.js"></script>
+    <script src="../shared/sort.js"></script>
+    <script src="../shared/quote.js"></script>
+    <script src="../shared/normalize.js"></script>
+    <script src="../shared/alerts.js"></script>
+    <script src="../shared/watchlist.js"></script>
+    <script src="../shared/heatmap.js"></script>
+    <script src="../shared/contribution.js"></script>
+    <script src="../shared/brief.js"></script>
+    <script src="./chart.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,915 @@
+const BOARD_ORDER = ['sox', 'ndx', 'ai', 'top10'];
+const KIND_NAMES = {
+  price_above: '价格上破',
+  price_below: '价格下破',
+  change_pct: '涨跌幅阈值',
+  surge: '短时急拉',
+  plunge: '短时急跌'
+};
+
+const state = {
+  settings: null,
+  snapshot: null,
+  board: 'sox',
+  view: 'board',
+  period: 'full',
+  days: 1,
+  sortKey: 'changePct',
+  sortDir: 'desc',
+  query: '',
+  selected: null,
+  inspectorPeriod: 'full',
+  indexKline: null,
+  stockKline: null,
+  hoverIndexX: null,
+  hoverStockX: null,
+  watchlist: [],
+  alerts: { rules: [], log: [] },
+  unreadAlerts: 0,
+  heatMetric: 'weight',
+  heatmapCells: [],
+  contribHits: [],
+  immersive: false
+};
+
+const els = {
+  sessionPill: document.getElementById('sessionPill'),
+  replayPill: document.getElementById('replayPill'),
+  connDot: document.getElementById('connDot'),
+  connText: document.getElementById('connText'),
+  clocks: document.getElementById('clocks'),
+  pinBtn: document.getElementById('pinBtn'),
+  alertBadge: document.getElementById('alertBadge'),
+  alertBanner: document.getElementById('alertBanner'),
+  boardKicker: document.getElementById('boardKicker'),
+  boardName: document.getElementById('boardName'),
+  kpiPrice: document.getElementById('kpiPrice'),
+  kpiChangePct: document.getElementById('kpiChangePct'),
+  kpiChangeVal: document.getElementById('kpiChangeVal'),
+  kpiSource: document.getElementById('kpiSource'),
+  kpiHigh: document.getElementById('kpiHigh'),
+  kpiLow: document.getElementById('kpiLow'),
+  kpiOpen: document.getElementById('kpiOpen'),
+  kpiAvg: document.getElementById('kpiAvg'),
+  kpiPrev: document.getElementById('kpiPrev'),
+  kpiAmp: document.getElementById('kpiAmp'),
+  kpiYearHigh: document.getElementById('kpiYearHigh'),
+  kpiYearLow: document.getElementById('kpiYearLow'),
+  kpiAdv: document.getElementById('kpiAdv'),
+  kpiDec: document.getElementById('kpiDec'),
+  kpiUnch: document.getElementById('kpiUnch'),
+  kpiCount: document.getElementById('kpiCount'),
+  kpiWeight: document.getElementById('kpiWeight'),
+  marketNotice: document.getElementById('marketNotice'),
+  indexChart: document.getElementById('indexChart'),
+  indexTooltip: document.getElementById('indexTooltip'),
+  indexChartEmpty: document.getElementById('indexChartEmpty'),
+  indexVwap: document.getElementById('indexVwap'),
+  indexHighMark: document.getElementById('indexHighMark'),
+  indexLowMark: document.getElementById('indexLowMark'),
+  chartStart: document.getElementById('chartStart'),
+  chartEnd: document.getElementById('chartEnd'),
+  tableBody: document.getElementById('tableBody'),
+  tableTitle: document.getElementById('tableTitle'),
+  searchInput: document.getElementById('searchInput'),
+  inspector: document.getElementById('inspector'),
+  inspSymbol: document.getElementById('inspSymbol'),
+  inspName: document.getElementById('inspName'),
+  inspPrice: document.getElementById('inspPrice'),
+  inspChange: document.getElementById('inspChange'),
+  inspChangeVal: document.getElementById('inspChangeVal'),
+  inspMeta: document.getElementById('inspMeta'),
+  inspVwap: document.getElementById('inspVwap'),
+  inspHigh: document.getElementById('inspHigh'),
+  inspLow: document.getElementById('inspLow'),
+  inspStar: document.getElementById('inspStar'),
+  stockChart: document.getElementById('stockChart'),
+  stockTooltip: document.getElementById('stockTooltip'),
+  stockChartEmpty: document.getElementById('stockChartEmpty'),
+  settingsBackdrop: document.getElementById('settingsBackdrop'),
+  shell: document.querySelector('.shell'),
+  boardView: document.getElementById('boardView'),
+  watchView: document.getElementById('watchView'),
+  heatmapView: document.getElementById('heatmapView'),
+  contribView: document.getElementById('contribView'),
+  alertsView: document.getElementById('alertsView'),
+  briefView: document.getElementById('briefView'),
+  watchBody: document.getElementById('watchBody'),
+  heatmapCanvas: document.getElementById('heatmapCanvas'),
+  heatmapTooltip: document.getElementById('heatmapTooltip'),
+  heatmapTitle: document.getElementById('heatmapTitle'),
+  contribCanvas: document.getElementById('contribCanvas'),
+  contribTitle: document.getElementById('contribTitle'),
+  contribLeaders: document.getElementById('contribLeaders'),
+  contribLaggards: document.getElementById('contribLaggards'),
+  alertRulesBody: document.getElementById('alertRulesBody'),
+  alertLogBody: document.getElementById('alertLogBody'),
+  briefText: document.getElementById('briefText'),
+  shareCard: document.getElementById('shareCard')
+};
+
+function applyTheme(settings) {
+  document.body.classList.toggle('theme-cn', settings?.colorConvention === 'cn');
+  document.body.classList.toggle('theme-us', settings?.colorConvention !== 'cn');
+}
+
+function currentBundle() {
+  return state.snapshot?.boards?.[state.board] || {};
+}
+
+function currentData() {
+  return currentBundle().data || null;
+}
+
+function setMetric(el, text, value) {
+  el.textContent = text;
+  el.className = ZPW.metricClass(value);
+}
+
+function starLabel(symbol) {
+  return ZPW.isWatched(state.watchlist, state.board, symbol) ? '★' : '☆';
+}
+
+function renderChrome() {
+  const data = currentData();
+  const kline = state.indexKline;
+  const session = data?.session || state.snapshot?.session || 'closed';
+  const live = session !== 'closed' && kline?.tradingDay !== false;
+  els.sessionPill.textContent = data?.sessionLabel || ZPW.PERIOD_NAMES[session] || '休市';
+  els.sessionPill.classList.toggle('live', live);
+  const replay = ZPW.isReplay(session, kline);
+  els.replayPill.hidden = !replay;
+  els.replayPill.textContent = replay ? ZPW.replayBadge(kline) : '';
+  els.connDot.className = `conn-dot ${state.snapshot?.connected ? 'ok' : 'err'}`;
+  els.connText.textContent = state.snapshot?.connected ? data?.source || '已连接' : state.snapshot?.error || '连接中断';
+  els.clocks.textContent = `美东 ${data?.etTime || '--'} · 北京 ${data?.beijingLabel || '--'}`;
+  els.pinBtn.classList.toggle('active', Boolean(state.settings?.alwaysOnTop));
+  els.alertBadge.hidden = !state.unreadAlerts;
+  els.alertBadge.textContent = String(state.unreadAlerts || 0);
+}
+
+function breadthFromStocks(stocks, period) {
+  let advances = 0;
+  let declines = 0;
+  let unchanged = 0;
+  for (const stock of stocks || []) {
+    const change = stock[period]?.changePct ?? stock.full?.changePct;
+    if (!Number.isFinite(change)) continue;
+    if (change > 0) advances += 1;
+    else if (change < 0) declines += 1;
+    else unchanged += 1;
+  }
+  return { advances, declines, unchanged };
+}
+
+function renderKpis() {
+  const data = currentData();
+  const kline = state.indexKline;
+  const meta = ZPW.BOARD_META[state.board];
+  const periodName = state.days > 1 ? `${state.days}日` : ZPW.PERIOD_NAMES[state.period] || '全天';
+  els.boardKicker.textContent = `${meta.short} · ${periodName}`;
+  els.boardName.textContent = data?.indexTitle || meta.name;
+  const quote = ZPW.indexQuote(data?.session, kline || { period: state.period, days: state.days, multiDay: state.days > 1 });
+  els.kpiPrice.textContent = ZPW.formatPrice(quote.price);
+  setMetric(els.kpiChangePct, ZPW.formatPct(quote.changePct), quote.changePct);
+  setMetric(els.kpiChangeVal, ZPW.formatChangeValue(quote.changeValue), quote.changeValue);
+  els.kpiPrice.className = ZPW.metricClass(quote.changePct);
+  const coverage =
+    kline?.estimated && Number.isFinite(kline.estimatedCoverage)
+      ? ` · 覆盖 ${(kline.estimatedCoverage * 100).toFixed(0)}%`
+      : '';
+  els.kpiSource.textContent = kline
+    ? `${kline.source || '指数分时'}${coverage}${kline.stale ? ' · 数据延迟' : ''}`
+    : state.board === 'top10'
+      ? '按总市值排序 · 无独立指数曲线'
+      : '正在读取指数分时';
+  els.kpiHigh.textContent = ZPW.formatPrice(kline?.rangeHigh);
+  els.kpiLow.textContent = ZPW.formatPrice(kline?.rangeLow);
+  els.kpiOpen.textContent = ZPW.formatPrice(kline?.openPrice);
+  els.kpiAvg.textContent = ZPW.formatPrice(kline?.averagePrice);
+  els.kpiPrev.textContent = ZPW.formatPrice(quote.preClose);
+  els.kpiAmp.textContent = Number.isFinite(kline?.amplitude) ? `${kline.amplitude.toFixed(2)}%` : '--';
+  els.kpiYearHigh.textContent = ZPW.formatPrice(kline?.week52High);
+  els.kpiYearLow.textContent = ZPW.formatPrice(kline?.week52Low);
+  const breadth = kline && Number.isFinite(kline.advances) ? kline : breadthFromStocks(data?.stocks, state.period);
+  els.kpiAdv.textContent = ZPW.formatInteger(breadth.advances);
+  els.kpiDec.textContent = ZPW.formatInteger(breadth.declines);
+  els.kpiUnch.textContent = ZPW.formatInteger(breadth.unchanged);
+  els.kpiCount.textContent = ZPW.formatInteger(data?.constituentCount);
+  const weight = data?.indexWeightMeta;
+  els.kpiWeight.textContent = weight
+    ? `权重来源 ${weight.weightSource || '--'} · ${weight.weightDate || '日期未知'} · 名单 ${weight.constituentSource || '--'}`
+    : '权重来源 --';
+}
+
+function renderNotice() {
+  const data = currentData();
+  const text = ZPW.formatMarketNotice(state.indexKline, {
+    session: data?.session,
+    multiDay: state.days > 1
+  });
+  els.marketNotice.hidden = !text;
+  els.marketNotice.textContent = text;
+}
+
+function hoverChange(price, preClose) {
+  if (!Number.isFinite(price) || !Number.isFinite(preClose) || preClose <= 0) return '';
+  return `  ${ZPW.formatPct(((price - preClose) / preClose) * 100)}`;
+}
+
+function drawIndex() {
+  const kline = state.indexKline;
+  const data = currentData();
+  const quote = ZPW.indexQuote(data?.session, kline || {});
+  const vwap = ZPW.computeVwap(kline?.rows || []);
+  els.indexVwap.textContent = ZPW.formatPrice(vwap);
+  const result = ZPW.drawChart(els.indexChart, kline?.rows || [], {
+    preClose: quote.preClose,
+    bounds: kline?.bounds,
+    vwap,
+    hoverX: state.hoverIndexX
+  });
+  els.indexHighMark.textContent = ZPW.formatPrice(result.high);
+  els.indexLowMark.textContent = ZPW.formatPrice(result.low);
+  const hasRows = Boolean(kline?.rows?.length);
+  els.indexChartEmpty.hidden = hasRows;
+  els.indexChartEmpty.textContent = state.board === 'top10' ? '市值前十五不绘制指数分时' : '该时段暂无指数分时';
+  if (kline?.bounds) {
+    els.chartStart.textContent = ZPW.formatIndexTime(kline.bounds.start, state.days > 1);
+    els.chartEnd.textContent = ZPW.formatIndexTime(kline.bounds.end, state.days > 1);
+  }
+  if (result.nearest) {
+    els.indexTooltip.hidden = false;
+    els.indexTooltip.style.left = `${Math.min(result.nearest.x + 12, els.indexChart.parentElement.clientWidth - 180)}px`;
+    els.indexTooltip.style.top = '16px';
+    const hoverQuote = ZPW.replayFullDay(data?.session, kline)
+      ? ZPW.indexQuote(data?.session, kline, result.nearest)
+      : { price: result.nearest.close, preClose: quote.preClose };
+    els.indexTooltip.textContent = `${result.nearest.time || ZPW.formatEtClock(result.nearest.ts)}  ${ZPW.formatPrice(hoverQuote.price)}${hoverChange(hoverQuote.price, quote.preClose)}`;
+  } else {
+    els.indexTooltip.hidden = true;
+  }
+}
+
+function displayedStocks() {
+  const data = currentData();
+  const filtered = ZPW.filterStocks(data?.stocks || [], state.query);
+  return ZPW.sortStocks(filtered, { key: state.sortKey, direction: state.sortDir, period: state.period });
+}
+
+function renderTable() {
+  const stocks = displayedStocks();
+  els.tableTitle.textContent = `${ZPW.BOARD_META[state.board].title} · ${stocks.length} 只`;
+  document.querySelectorAll('th.sortable').forEach((th) => {
+    th.classList.toggle('sorted', th.dataset.sort === state.sortKey);
+  });
+  if (!stocks.length) {
+    els.tableBody.innerHTML = '<tr><td colspan="8" class="empty">没有匹配的成分股</td></tr>';
+    return;
+  }
+  els.tableBody.replaceChildren();
+  stocks.forEach((stock, index) => {
+    const quote = stock[state.period] || stock.full || {};
+    const tr = document.createElement('tr');
+    tr.dataset.symbol = stock.symbol;
+    if (state.selected === stock.symbol) tr.classList.add('active');
+    tr.innerHTML = `
+      <td><button class="star-btn" data-star="${stock.symbol}" type="button">${starLabel(stock.symbol)}</button></td>
+      <td>${index + 1}</td>
+      <td><b>${stock.symbol}</b><span class="pos-name">${stock.name}</span></td>
+      <td>${ZPW.formatPrice(quote.price)}</td>
+      <td class="${ZPW.metricClass(quote.changePct)}">${ZPW.formatPct(quote.changePct)}</td>
+      <td>${ZPW.formatWeight(stock.indexWeightPct)}</td>
+      <td>${ZPW.formatMarketCap(stock.marketCap)}</td>
+      <td>${stock.category || '--'}</td>
+    `;
+    els.tableBody.appendChild(tr);
+  });
+}
+
+function selectedStock() {
+  const pools = [currentData()?.stocks || []];
+  if (state.selected) {
+    for (const board of Object.values(state.snapshot?.boards || {})) {
+      pools.push(board?.data?.stocks || []);
+    }
+  }
+  for (const stocks of pools) {
+    const found = stocks.find((item) => item.symbol === state.selected);
+    if (found) return found;
+  }
+  return null;
+}
+
+function renderInspector() {
+  const stock = selectedStock();
+  els.inspStar.textContent = stock ? starLabel(stock.symbol) : '☆';
+  if (!stock) {
+    els.inspSymbol.textContent = '选择成分股';
+    els.inspName.textContent = '点击左侧表格查看走势';
+    els.inspPrice.textContent = '--';
+    els.stockChartEmpty.hidden = false;
+    return;
+  }
+  const quote = stock[state.inspectorPeriod] || stock.full || {};
+  els.inspSymbol.textContent = stock.symbol;
+  els.inspName.textContent = stock.name;
+  els.inspPrice.textContent = ZPW.formatPrice(quote.price);
+  els.inspPrice.className = ZPW.metricClass(quote.changePct);
+  setMetric(els.inspChange, ZPW.formatPct(quote.changePct), quote.changePct);
+  const changeValue =
+    Number.isFinite(quote.price) && Number.isFinite(stock.prevClose) ? quote.price - stock.prevClose : null;
+  setMetric(els.inspChangeVal, ZPW.formatChangeValue(changeValue), changeValue);
+  els.inspMeta.textContent = `昨收 ${ZPW.formatPrice(stock.prevClose)} · 市值 ${ZPW.formatMarketCap(stock.marketCap)} · 权重 ${ZPW.formatWeight(stock.indexWeightPct)}`;
+  const vwap = ZPW.computeVwap(state.stockKline?.rows || []);
+  els.inspVwap.textContent = ZPW.formatPrice(vwap);
+  const result = ZPW.drawChart(els.stockChart, state.stockKline?.rows || [], {
+    preClose: stock.prevClose,
+    bounds: state.stockKline?.bounds,
+    vwap,
+    hoverX: state.hoverStockX
+  });
+  els.inspHigh.textContent = ZPW.formatPrice(result.high ?? quote.high);
+  els.inspLow.textContent = ZPW.formatPrice(result.low ?? quote.low);
+  els.stockChartEmpty.hidden = Boolean(state.stockKline?.rows?.length);
+  if (result.nearest) {
+    els.stockTooltip.hidden = false;
+    els.stockTooltip.style.left = `${Math.min(result.nearest.x + 8, 180)}px`;
+    els.stockTooltip.style.top = '12px';
+    els.stockTooltip.textContent = `${result.nearest.time || ''}  ${ZPW.formatPrice(result.nearest.close)}${hoverChange(result.nearest.close, stock.prevClose)}`;
+  } else {
+    els.stockTooltip.hidden = true;
+  }
+}
+
+function renderWatchlist() {
+  const rows = ZPW.resolveWatchQuotes(state.watchlist, state.snapshot, state.period);
+  if (!rows.length) {
+    els.watchBody.innerHTML = '<tr><td colspan="7" class="empty">还没有自选，可在成分股表点星标</td></tr>';
+    return;
+  }
+  els.watchBody.replaceChildren();
+  for (const row of rows) {
+    const tr = document.createElement('tr');
+    tr.dataset.symbol = row.symbol;
+    tr.dataset.index = row.index;
+    tr.innerHTML = `
+      <td><button class="star-btn" data-star="${row.symbol}" data-index="${row.index}" type="button">★</button></td>
+      <td>${ZPW.BOARD_META[row.index].short}</td>
+      <td><b>${row.symbol}</b><span class="pos-name">${row.name}</span></td>
+      <td>${ZPW.formatPrice(row.price)}</td>
+      <td class="${ZPW.metricClass(row.changePct)}">${ZPW.formatPct(row.changePct)}</td>
+      <td>${ZPW.formatWeight(row.indexWeightPct)}</td>
+      <td>${row.category || '--'}</td>
+    `;
+    els.watchBody.appendChild(tr);
+  }
+}
+
+function drawHeatmap() {
+  const canvas = els.heatmapCanvas;
+  const shell = canvas.parentElement;
+  const rect = shell.getBoundingClientRect();
+  const width = Math.max(rect.width, shell.clientWidth, 640);
+  const height = Math.max(rect.height, shell.clientHeight, 560);
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(width * dpr);
+  canvas.height = Math.floor(height * dpr);
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const stocks = currentData()?.stocks || [];
+  els.heatmapTitle.textContent = `${ZPW.BOARD_META[state.board].title} · 板块热力图`;
+  state.heatmapCells = ZPW.layoutHeatmap(stocks, width, height, state.heatMetric);
+  ctx.font = '11px "Microsoft YaHei", sans-serif';
+  for (const cell of state.heatmapCells) {
+    if (cell.type === 'sector') {
+      ctx.strokeStyle = '#243140';
+      ctx.strokeRect(cell.x + 0.5, cell.y + 0.5, cell.w - 1, cell.h - 1);
+      ctx.fillStyle = '#8ea0b3';
+      if (cell.w > 48) ctx.fillText(cell.sector, cell.x + 4, cell.y + 12);
+      continue;
+    }
+    const change = cell[state.period]?.changePct ?? cell.full?.changePct;
+    ctx.fillStyle = ZPW.heatColor(change, state.settings?.colorConvention);
+    ctx.fillRect(cell.x, cell.y, Math.max(0, cell.w - 1), Math.max(0, cell.h - 1));
+    if (cell.w > 42 && cell.h > 22) {
+      ctx.fillStyle = '#edf2f7';
+      ctx.fillText(cell.symbol, cell.x + 4, cell.y + 14);
+      if (cell.h > 34) ctx.fillText(ZPW.formatPct(change), cell.x + 4, cell.y + 28);
+    }
+  }
+}
+
+function drawContribution() {
+  const canvas = els.contribCanvas;
+  const shell = canvas.parentElement;
+  const width = Math.max(1, shell.clientWidth);
+  const height = Math.max(1, shell.clientHeight);
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(width * dpr);
+  canvas.height = Math.floor(height * dpr);
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const ranked = ZPW.rankContributions(currentData()?.stocks || [], state.period);
+  els.contribTitle.textContent = `${ZPW.BOARD_META[state.board].title} · 权重贡献`;
+  const rows = [...ranked.topLeaders, ...ranked.topLaggards];
+  const maxAbs = Math.max(0.0001, ...rows.map((row) => Math.abs(row.contribution)));
+  const mid = width / 2;
+  const rowH = Math.max(18, (height - 16) / Math.max(rows.length, 1));
+  state.contribHits = [];
+  ctx.font = '12px "Microsoft YaHei", sans-serif';
+  rows.forEach((row, index) => {
+    const y = 8 + index * rowH;
+    const barW = (Math.abs(row.contribution) / maxAbs) * (width * 0.32);
+    const positive = row.contribution >= 0;
+    ctx.fillStyle = positive ? '#1fc07f' : '#ff5964';
+    if (positive) ctx.fillRect(mid, y + 4, barW, rowH - 8);
+    else ctx.fillRect(mid - barW, y + 4, barW, rowH - 8);
+    ctx.fillStyle = '#edf2f7';
+    const label = `${row.symbol}  ${ZPW.formatPct(row.changePct)}`;
+    if (positive) ctx.fillText(label, Math.min(width - 140, mid + barW + 8), y + rowH / 2 + 4);
+    else ctx.fillText(label, Math.max(8, mid - barW - 130), y + rowH / 2 + 4);
+    state.contribHits.push({ ...row, y, h: rowH });
+  });
+  const fillList = (el, list) => {
+    el.replaceChildren();
+    for (const row of list) {
+      const li = document.createElement('li');
+      li.dataset.symbol = row.symbol;
+      li.textContent = `${row.symbol} ${row.name}  ${ZPW.formatPct(row.changePct)}  贡献 ${row.contribution.toFixed(3)}`;
+      el.appendChild(li);
+    }
+  };
+  fillList(els.contribLeaders, ranked.topLeaders);
+  fillList(els.contribLaggards, ranked.topLaggards);
+}
+
+function renderAlerts() {
+  els.alertRulesBody.replaceChildren();
+  if (!state.alerts.rules.length) {
+    els.alertRulesBody.innerHTML = '<tr><td colspan="5" class="empty">还没有提醒规则</td></tr>';
+  } else {
+    for (const rule of state.alerts.rules) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${rule.targetType === 'index' ? rule.index.toUpperCase() : `${rule.index.toUpperCase()} ${rule.symbol}`}</td>
+        <td>${KIND_NAMES[rule.kind] || rule.kind}</td>
+        <td>${rule.threshold}</td>
+        <td>${Math.round(rule.cooldownMs / 1000)} 秒</td>
+        <td><button type="button" data-del="${rule.id}">删除</button></td>
+      `;
+      els.alertRulesBody.appendChild(tr);
+    }
+  }
+  els.alertLogBody.replaceChildren();
+  if (!state.alerts.log.length) {
+    els.alertLogBody.innerHTML = '<tr><td class="empty">暂无触发记录。休市时仍可按官方收盘价检查到价/涨跌幅规则。</td></tr>';
+  } else {
+    for (const item of state.alerts.log.slice(0, 30)) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${new Date(item.ts).toLocaleString('zh-CN')} · ${item.title} · ${item.body}</td>`;
+      els.alertLogBody.appendChild(tr);
+    }
+  }
+}
+
+function currentBrief() {
+  return ZPW.buildSessionBrief(state.snapshot, ZPW);
+}
+
+function renderBrief() {
+  const brief = currentBrief();
+  els.briefText.textContent = brief.text;
+  ZPW.drawShareCard(els.shareCard, brief, state.snapshot);
+}
+
+function showView(view) {
+  state.view = view;
+  const map = {
+    board: els.boardView,
+    watchlist: els.watchView,
+    heatmap: els.heatmapView,
+    contribution: els.contribView,
+    alerts: els.alertsView,
+    brief: els.briefView
+  };
+  for (const [key, node] of Object.entries(map)) node.hidden = key !== view;
+  document.querySelectorAll('.rail-btn[data-view]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === view);
+  });
+  if (view === 'board') {
+    document.querySelectorAll('.rail-btn[data-board]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.board === state.board);
+    });
+  } else {
+    document.querySelectorAll('.rail-btn[data-board]').forEach((btn) => btn.classList.remove('active'));
+  }
+  renderAll();
+}
+
+function renderAll() {
+  renderChrome();
+  if (state.view === 'board') {
+    renderKpis();
+    renderNotice();
+    drawIndex();
+    renderTable();
+  }
+  if (state.view === 'watchlist') renderWatchlist();
+  if (state.view === 'heatmap') {
+    drawHeatmap();
+    requestAnimationFrame(() => drawHeatmap());
+  }
+  if (state.view === 'contribution') drawContribution();
+  if (state.view === 'alerts') renderAlerts();
+  if (state.view === 'brief') renderBrief();
+  renderInspector();
+}
+
+async function loadIndexKline() {
+  if (state.board === 'top10') {
+    state.indexKline = null;
+    return;
+  }
+  try {
+    state.indexKline = await window.zpw.fetchIndexKline({
+      index: state.board,
+      period: state.period,
+      days: state.days,
+      fast: true
+    });
+  } catch (error) {
+    state.indexKline = { ok: false, error: error.message, rows: [], period: state.period, days: state.days };
+  }
+}
+
+async function loadStockKline() {
+  if (!state.selected) {
+    state.stockKline = null;
+    return;
+  }
+  try {
+    state.stockKline = await window.zpw.fetchKline({
+      index: state.board,
+      symbol: state.selected,
+      period: state.inspectorPeriod
+    });
+  } catch (error) {
+    state.stockKline = { ok: false, error: error.message, rows: [] };
+  }
+}
+
+async function selectStock(symbol, index) {
+  if (index && index !== state.board) {
+    state.board = index;
+    await window.zpw.setBoard(index);
+    await loadIndexKline();
+  }
+  state.selected = symbol;
+  els.shell.classList.remove('inspector-collapsed');
+  await loadStockKline();
+  renderAll();
+}
+
+async function toggleStar(symbol, index = state.board) {
+  state.watchlist = ZPW.toggleWatch(state.watchlist, index, symbol);
+  await window.zpw.setWatchlist(state.watchlist);
+  renderAll();
+}
+
+async function switchBoard(board) {
+  state.board = board;
+  state.view = 'board';
+  const data = currentData();
+  state.period = ZPW.chooseDefaultPeriod(board, data?.session);
+  document.querySelectorAll('#periodSeg button').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.period === state.period);
+  });
+  state.selected = null;
+  state.stockKline = null;
+  await window.zpw.setBoard(board);
+  await loadIndexKline();
+  showView('board');
+}
+
+function fillSettingsForm() {
+  const settings = state.settings;
+  document.getElementById('setApi').value = settings.apiBaseUrl;
+  document.getElementById('setBoard').value = settings.defaultBoard;
+  document.getElementById('setColor').value = settings.colorConvention;
+  document.getElementById('setRefresh').value = settings.refreshRateMs;
+  document.getElementById('setTray').checked = settings.closeToTray;
+  document.getElementById('setPin').checked = settings.alwaysOnTop;
+}
+
+function setImmersive(on) {
+  state.immersive = Boolean(on);
+  document.body.classList.toggle('chart-immersive', state.immersive);
+  requestAnimationFrame(() => {
+    drawIndex();
+    renderInspector();
+  });
+}
+
+function bindUi() {
+  document.getElementById('minBtn').addEventListener('click', () => window.zpw.windowMinimize());
+  document.getElementById('maxBtn').addEventListener('click', () => window.zpw.windowMaximize());
+  document.getElementById('closeBtn').addEventListener('click', () => window.zpw.windowClose());
+  document.getElementById('miniBtn').addEventListener('click', () => window.zpw.toggleMini());
+  document.getElementById('railMini').addEventListener('click', () => window.zpw.toggleMini());
+  document.getElementById('alertBtn').addEventListener('click', () => {
+    state.unreadAlerts = 0;
+    showView('alerts');
+  });
+  document.getElementById('briefBtn').addEventListener('click', () => showView('brief'));
+  document.getElementById('immersiveBtn').addEventListener('click', () => setImmersive(!state.immersive));
+  document.getElementById('pinBtn').addEventListener('click', async () => {
+    const next = !state.settings.alwaysOnTop;
+    state.settings = await window.zpw.setSettings({ alwaysOnTop: next });
+    renderChrome();
+  });
+  const openSettings = () => {
+    fillSettingsForm();
+    els.settingsBackdrop.hidden = false;
+  };
+  document.getElementById('settingsBtn').addEventListener('click', openSettings);
+  document.getElementById('railSettings').addEventListener('click', openSettings);
+  document.getElementById('settingsCancel').addEventListener('click', () => {
+    els.settingsBackdrop.hidden = true;
+  });
+  document.getElementById('settingsForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    state.settings = await window.zpw.setSettings({
+      apiBaseUrl: document.getElementById('setApi').value,
+      defaultBoard: document.getElementById('setBoard').value,
+      colorConvention: document.getElementById('setColor').value,
+      refreshRateMs: Number(document.getElementById('setRefresh').value),
+      closeToTray: document.getElementById('setTray').checked,
+      alwaysOnTop: document.getElementById('setPin').checked
+    });
+    applyTheme(state.settings);
+    els.settingsBackdrop.hidden = true;
+    await window.zpw.forceRefresh();
+  });
+  document.querySelectorAll('.rail-btn[data-board]').forEach((btn) => {
+    btn.addEventListener('click', () => switchBoard(btn.dataset.board));
+  });
+  document.querySelectorAll('.rail-btn[data-view]').forEach((btn) => {
+    btn.addEventListener('click', () => showView(btn.dataset.view));
+  });
+  document.getElementById('periodSeg').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-period]');
+    if (!button) return;
+    state.period = button.dataset.period;
+    document.querySelectorAll('#periodSeg button').forEach((btn) => btn.classList.toggle('active', btn === button));
+    await loadIndexKline();
+    renderAll();
+  });
+  document.getElementById('daySeg').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-days]');
+    if (!button) return;
+    state.days = Number(button.dataset.days);
+    document.querySelectorAll('#daySeg button').forEach((btn) => btn.classList.toggle('active', btn === button));
+    await loadIndexKline();
+    renderAll();
+  });
+  document.getElementById('inspPeriodSeg').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-period]');
+    if (!button) return;
+    state.inspectorPeriod = button.dataset.period;
+    document.querySelectorAll('#inspPeriodSeg button').forEach((btn) => btn.classList.toggle('active', btn === button));
+    await loadStockKline();
+    renderInspector();
+  });
+  document.querySelector('#boardView thead').addEventListener('click', (event) => {
+    const th = event.target.closest('th.sortable');
+    if (!th) return;
+    if (state.sortKey === th.dataset.sort) state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
+    else {
+      state.sortKey = th.dataset.sort;
+      state.sortDir = 'desc';
+    }
+    renderTable();
+  });
+  els.searchInput.addEventListener('input', () => {
+    state.query = els.searchInput.value;
+    renderTable();
+  });
+  els.tableBody.addEventListener('click', (event) => {
+    const star = event.target.closest('[data-star]');
+    if (star) {
+      event.stopPropagation();
+      toggleStar(star.dataset.star);
+      return;
+    }
+    const row = event.target.closest('tr[data-symbol]');
+    if (row) selectStock(row.dataset.symbol);
+  });
+  els.watchBody.addEventListener('click', (event) => {
+    const star = event.target.closest('[data-star]');
+    if (star) {
+      toggleStar(star.dataset.star, star.dataset.index);
+      return;
+    }
+    const row = event.target.closest('tr[data-symbol]');
+    if (row) selectStock(row.dataset.symbol, row.dataset.index);
+  });
+  document.getElementById('inspClose').addEventListener('click', () => {
+    els.shell.classList.toggle('inspector-collapsed');
+  });
+  els.inspStar.addEventListener('click', () => {
+    if (state.selected) toggleStar(state.selected);
+  });
+  document.getElementById('heatMetricSeg').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-metric]');
+    if (!button) return;
+    state.heatMetric = button.dataset.metric;
+    document.querySelectorAll('#heatMetricSeg button').forEach((btn) => btn.classList.toggle('active', btn === button));
+    drawHeatmap();
+  });
+  els.heatmapCanvas.addEventListener('mousemove', (event) => {
+    const rect = els.heatmapCanvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const hit = [...state.heatmapCells].reverse().find((cell) => cell.type === 'stock' && x >= cell.x && x <= cell.x + cell.w && y >= cell.y && y <= cell.y + cell.h);
+    if (!hit) {
+      els.heatmapTooltip.hidden = true;
+      return;
+    }
+    const change = hit[state.period]?.changePct ?? hit.full?.changePct;
+    els.heatmapTooltip.hidden = false;
+    els.heatmapTooltip.style.left = `${Math.min(x + 12, rect.width - 180)}px`;
+    els.heatmapTooltip.style.top = `${Math.min(y + 12, rect.height - 60)}px`;
+    els.heatmapTooltip.textContent = `${hit.symbol} ${hit.name}  ${ZPW.formatPrice(hit[state.period]?.price ?? hit.full?.price)}  ${ZPW.formatPct(change)}  权重 ${ZPW.formatWeight(hit.indexWeightPct)}`;
+  });
+  els.heatmapCanvas.addEventListener('mouseleave', () => {
+    els.heatmapTooltip.hidden = true;
+  });
+  els.heatmapCanvas.addEventListener('click', (event) => {
+    const rect = els.heatmapCanvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const hit = [...state.heatmapCells].reverse().find((cell) => cell.type === 'stock' && x >= cell.x && x <= cell.x + cell.w && y >= cell.y && y <= cell.y + cell.h);
+    if (hit) selectStock(hit.symbol);
+  });
+  els.contribCanvas.addEventListener('click', (event) => {
+    const rect = els.contribCanvas.getBoundingClientRect();
+    const y = event.clientY - rect.top;
+    const hit = state.contribHits.find((row) => y >= row.y && y <= row.y + row.h);
+    if (hit) selectStock(hit.symbol);
+  });
+  els.contribLeaders.addEventListener('click', (event) => {
+    const item = event.target.closest('li[data-symbol]');
+    if (item) selectStock(item.dataset.symbol);
+  });
+  els.contribLaggards.addEventListener('click', (event) => {
+    const item = event.target.closest('li[data-symbol]');
+    if (item) selectStock(item.dataset.symbol);
+  });
+  document.getElementById('alertForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const rule = ZPW.sanitizeRule({
+      targetType: document.getElementById('alertTargetType').value,
+      index: document.getElementById('alertIndex').value,
+      symbol: document.getElementById('alertSymbol').value,
+      kind: document.getElementById('alertKind').value,
+      threshold: Number(document.getElementById('alertThreshold').value)
+    });
+    state.alerts.rules = [rule, ...state.alerts.rules];
+    state.alerts = await window.zpw.setAlerts(state.alerts);
+    renderAlerts();
+  });
+  els.alertRulesBody.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-del]');
+    if (!button) return;
+    state.alerts.rules = state.alerts.rules.filter((rule) => rule.id !== button.dataset.del);
+    state.alerts = await window.zpw.setAlerts(state.alerts);
+    renderAlerts();
+  });
+  document.getElementById('copyBriefBtn').addEventListener('click', () => window.zpw.copyText(els.briefText.textContent));
+  document.getElementById('copyCardBtn').addEventListener('click', () => window.zpw.copyImage(els.shareCard.toDataURL('image/png')));
+  document.getElementById('saveCardBtn').addEventListener('click', () =>
+    window.zpw.savePng({ dataUrl: els.shareCard.toDataURL('image/png'), defaultPath: '零点波动-行情卡片.png' })
+  );
+  els.indexChart.addEventListener('mousemove', (event) => {
+    const rect = els.indexChart.getBoundingClientRect();
+    state.hoverIndexX = event.clientX - rect.left;
+    drawIndex();
+    const data = currentData();
+    if (ZPW.replayFullDay(data?.session, state.indexKline) && state.hoverIndexX != null) renderKpis();
+  });
+  els.indexChart.addEventListener('mouseleave', () => {
+    state.hoverIndexX = null;
+    drawIndex();
+    renderKpis();
+  });
+  els.stockChart.addEventListener('mousemove', (event) => {
+    const rect = els.stockChart.getBoundingClientRect();
+    state.hoverStockX = event.clientX - rect.left;
+    renderInspector();
+  });
+  els.stockChart.addEventListener('mouseleave', () => {
+    state.hoverStockX = null;
+    renderInspector();
+  });
+  window.addEventListener('resize', () => renderAll());
+  window.addEventListener('keydown', (event) => {
+    if (event.target.matches('input, select, textarea')) return;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      const index = BOARD_ORDER.indexOf(state.board);
+      const next = event.key === 'ArrowRight' ? (index + 1) % BOARD_ORDER.length : (index - 1 + BOARD_ORDER.length) % BOARD_ORDER.length;
+      switchBoard(BOARD_ORDER[next]);
+    }
+    if (event.key === 'f' || event.key === 'F') setImmersive(!state.immersive);
+    if (event.key === 'Escape' && state.immersive) setImmersive(false);
+  });
+}
+
+async function boot() {
+  bindUi();
+  state.settings = await window.zpw.getSettings();
+  applyTheme(state.settings);
+  state.board = state.settings.defaultBoard || 'sox';
+  state.watchlist = await window.zpw.getWatchlist();
+  const alerts = await window.zpw.getAlerts();
+  state.alerts = { rules: alerts.rules || [], log: alerts.log || [] };
+  state.unreadAlerts = alerts.unreadAlerts || 0;
+  window.zpw.onSettingsChanged((settings) => {
+    state.settings = settings;
+    applyTheme(settings);
+    renderChrome();
+  });
+  window.zpw.onAlertFired((payload) => {
+    state.alerts = payload.store || state.alerts;
+    state.unreadAlerts = payload.unreadAlerts || state.unreadAlerts;
+    const latest = payload.events?.[0];
+    if (latest) {
+      els.alertBanner.hidden = false;
+      els.alertBanner.textContent = `${latest.title} · ${latest.body}`;
+    }
+    renderChrome();
+    if (state.view === 'alerts') renderAlerts();
+  });
+  window.zpw.onMarketSnapshot(async (snapshot) => {
+    const previous = state.snapshot;
+    state.snapshot = snapshot;
+    if (previous?.boards) {
+      for (const key of Object.keys(previous.boards)) {
+        if (!state.snapshot.boards[key]?.data && previous.boards[key]?.data) {
+          state.snapshot.boards[key] = previous.boards[key];
+        }
+      }
+    }
+    if (snapshot.currentBoard && snapshot.currentBoard !== state.board && state.view === 'board') {
+      state.board = snapshot.currentBoard;
+    }
+    const bundle = currentBundle();
+    if (state.board !== 'top10' && state.days === 1 && bundle.kline && state.period === (bundle.kline.period || state.period)) {
+      if (!state.indexKline || state.indexKline.period === bundle.kline.period) state.indexKline = bundle.kline;
+    }
+    if (state.board !== 'top10' && (!state.indexKline || state.days > 1 || state.period !== bundle.kline?.period)) {
+      await loadIndexKline();
+    }
+    if (state.selected) await loadStockKline();
+    renderAll();
+  });
+  document.addEventListener('visibilitychange', () => {
+    window.zpw.setVisibility({ hidden: document.hidden });
+  });
+  await window.zpw.setBoard(state.board);
+  await loadIndexKline();
+  showView('board');
+}
+
+window.__zpwSelectFirstStock = async () => {
+  const first = displayedStocks()[0];
+  if (first) await selectStock(first.symbol);
+};
+window.__zpwInspectorReady = () => Boolean(state.selected && state.stockKline?.rows?.length);
+window.__zpwOpenView = (view) => showView(view);
+window.__zpwSeedPreviewAlert = async () => {
+  if (!state.alerts.rules.length) {
+    state.alerts.rules = [
+      ZPW.sanitizeRule({
+        id: 'preview_sox_change',
+        targetType: 'index',
+        index: 'sox',
+        kind: 'change_pct',
+        threshold: 0.5
+      })
+    ];
+    state.alerts = await window.zpw.setAlerts(state.alerts);
+  }
+  showView('alerts');
+  return state.alerts.rules.length;
+};
+window.__zpwHeatmapReady = () => state.view === 'heatmap' && state.heatmapCells.some((cell) => cell.type === 'stock');
+window.__zpwBriefReady = () => state.view === 'brief' && Boolean(els.briefText.textContent && els.shareCard.width > 0);
+
+boot();

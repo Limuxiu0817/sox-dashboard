@@ -1,0 +1,55 @@
+{
+  "name": "zero-point-wave-desktop",
+  "version": "2.0.0-preview",
+  "private": true,
+  "description": "零点波动独立桌面客户端 v2 预览",
+  "author": "零点波动",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test ./test/format.test.js ./test/sort.test.js ./test/quote.test.js ./test/normalize.test.js ./test/settings.test.js ./test/api-client.test.js ./test/ipc-contract.test.js ./test/alerts.test.js ./test/watchlist.test.js ./test/heatmap.test.js ./test/contribution.test.js ./test/brief.test.js",
+    "build:win": "electron-builder --win portable nsis --x64"
+  },
+  "build": {
+    "appId": "xyz.limuxiu.zeropointwave.desktop",
+    "productName": "零点波动",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "assets/zero-point-wave-avatar.png",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "零点波动-${version}-portable.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "零点波动",
+      "artifactName": "零点波动-${version}-setup.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^37.2.6",
+    "electron-builder": "^26.0.12"
+  }
+}
