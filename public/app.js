@@ -116,6 +116,7 @@ const els = {
   indexChartPrice: document.getElementById('indexChartPrice'),
   indexChartChange: document.getElementById('indexChartChange'),
   indexChartChangeValue: document.getElementById('indexChartChangeValue'),
+  indexChartBasis: document.getElementById('indexChartBasis'),
   indexChartRange: document.getElementById('indexChartRange'),
   indexChartHigh: document.getElementById('indexChartHigh'),
   indexChartLow: document.getElementById('indexChartLow'),
@@ -681,6 +682,7 @@ function resetIndexChart(message) {
   setFigure(els.indexChartPrice, '--');
   setFigure(els.indexChartChange, '--');
   setFigure(els.indexChartChangeValue, '--');
+  renderIndexQuoteBasis(null, false);
   els.indexChartRange.hidden = true;
   setFigure(els.indexChartHigh, '--');
   setFigure(els.indexChartLow, '--');
@@ -736,6 +738,10 @@ function replayFullDay(payload) {
   return isReplay(payload) && payload.period === 'full' && !payload.multiDay && !(payload.days > 1);
 }
 
+function multiDayFullDay(payload) {
+  return payload?.period === 'full' && (Boolean(payload.multiDay) || Number(payload.days) > 1);
+}
+
 function indexQuote(payload, point) {
   if (!replayFullDay(payload)) return payload;
   const preClose = payload.regularPreClose ?? payload.preClose;
@@ -744,6 +750,21 @@ function indexQuote(payload, point) {
   const changeValue = Number.isFinite(price) && preClose > 0 ? price - preClose : null;
   const changePct = changeValue === null ? null : changeValue / preClose * 100;
   return { price, preClose, changeValue, changePct };
+}
+
+function indexQuoteBasis(payload, inspecting = false) {
+  if (inspecting || !payload) return '';
+  if (replayFullDay(payload)) return '官方收盘';
+  if (isReplay(payload) && multiDayFullDay(payload)) return '全天结束价';
+  return '';
+}
+
+function renderIndexQuoteBasis(payload, inspecting = Boolean(state.indexInspect?.active)) {
+  const el = els.indexChartBasis;
+  if (!el) return;
+  const label = indexQuoteBasis(payload, inspecting);
+  if (el.textContent !== label) el.textContent = label;
+  el.hidden = !label;
 }
 
 function renderIndexQuote(payload) {
@@ -772,6 +793,7 @@ function updateIndexOverview(payload) {
     : indexQuote(payload);
   const preClose = quote.preClose;
   renderIndexQuote(quote);
+  renderIndexQuoteBasis(payload, inspecting);
   els.indexChartTitle.textContent = indexDisplayName();
   syncViewTitle();
   renderQuoteMode();
@@ -984,6 +1006,7 @@ function applyIndexInspectQuote() {
   if (!state.indexInspect.active || !row) return;
   state.indexInspectLabel = inspectLabelFor(row, { multiDay: Boolean(payload.multiDay || state.indexMultiDay) });
   renderIndexQuote(inspectIndexQuote(payload, row));
+  renderIndexQuoteBasis(payload, true);
   renderQuoteMode();
   setOhlcReadout(els.indexOhlcReadout, row, state.chartMode === 'candle');
 }
@@ -991,7 +1014,12 @@ function applyIndexInspectQuote() {
 function restoreIndexInspectQuote() {
   state.indexInspectLabel = '';
   setOhlcReadout(els.indexOhlcReadout, null, false);
-  if (state.indexChartMeta) renderIndexQuote(indexQuote(state.indexChartMeta));
+  if (state.indexChartMeta) {
+    renderIndexQuote(indexQuote(state.indexChartMeta));
+    renderIndexQuoteBasis(state.indexChartMeta, false);
+  } else {
+    renderIndexQuoteBasis(null, false);
+  }
   renderQuoteMode();
 }
 

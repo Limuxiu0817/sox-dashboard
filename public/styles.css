@@ -490,6 +490,20 @@ body.dark .theme-icon.moon {
   font-weight: 700;
 }
 
+.index-quote-basis {
+  align-self: center;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.index-quote-basis[hidden] {
+  display: none;
+}
+
 .index-overview-change .positive {
   color: var(--up);
 }
@@ -1540,6 +1554,10 @@ body.page-top10 .index-tabs {
   font-size: 16px;
 }
 
+.index-quote-basis {
+  font-size: 12px;
+}
+
 .index-range {
   flex: 1;
   grid-template-rows: repeat(4, minmax(36px, 1fr));
@@ -2114,6 +2132,15 @@ body.page-top10 .index-tabs {
     gap: 4px;
     font-size: 11px;
     font-weight: 500;
+  }
+
+  .index-quote-basis {
+    align-self: flex-end;
+    margin-top: 1px;
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    line-height: 1.15;
   }
 
   .index-range {
