@@ -25,6 +25,12 @@ for (const [start, end] of [
 for (const field of ['indexChartPrice', 'indexChartChange', 'indexChartChangeValue']) {
   els[field] = { classList: { toggle() {} } };
 }
+els.indexChartBasis = { hidden: true, textContent: '' };
+for (const [start, end] of [
+  ['function inspectIndexQuote', 'function inspectModalQuote']
+]) {
+  vm.runInContext(app.slice(app.indexOf(start), app.indexOf(end)), ui);
+}
 
 const date = '2026-12-18';
 const et = time => Date.parse(date + 'T' + time + ':00-05:00');
@@ -75,3 +81,54 @@ state.data.session = 'post';
 assert.equal(ui.indexQuote(full).price, 10215.48);
 assert.equal(ui.indexQuote({ ...full, tradingDay: false }).price, 10194.41);
 badges({ ...full, tradingDay: false }, '回放 12/18');
+
+function basis(payload, inspecting = false) {
+  ui.renderIndexQuoteBasis(payload, inspecting);
+  return els.indexChartBasis.hidden ? '' : els.indexChartBasis.textContent;
+}
+
+state.data.session = 'closed';
+assert.equal(ui.indexQuoteBasis(full), '官方收盘');
+assert.equal(basis(full), '官方收盘');
+assert.equal(ui.indexQuote(full).price, 10194.41);
+
+const multi = {
+  ...full,
+  multiDay: true,
+  days: 2,
+  price: rows[1].close,
+  changeValue: rows[1].close - full.preClose,
+  changePct: ((rows[1].close - full.preClose) / full.preClose) * 100
+};
+assert.equal(ui.indexQuote(multi).price, 10215.48);
+assert.equal(ui.indexQuoteBasis(multi), '全天结束价');
+assert.equal(basis(multi), '全天结束价');
+assert.equal(ui.indexQuoteBasis({ ...multi, days: 5, multiDay: true }), '全天结束价');
+assert.equal(ui.indexQuoteBasis({ ...multi, period: 'post' }), '');
+assert.equal(ui.indexQuoteBasis({ ...full, period: 'regular' }), '');
+assert.equal(ui.indexQuoteBasis({ ...full, period: 'post' }), '');
+
+assert.equal(ui.indexQuoteBasis(full, true), '');
+assert.equal(basis(full, true), '');
+assert.equal(ui.inspectIndexQuote(full, rows[1]).price, 10215.48);
+assert.equal(ui.indexQuoteBasis(full, false), '官方收盘');
+assert.equal(basis(full, false), '官方收盘');
+assert.equal(ui.indexQuote(full).price, 10194.41);
+
+assert.equal(ui.indexQuoteBasis(multi, true), '');
+assert.equal(basis(multi, true), '');
+assert.equal(ui.inspectIndexQuote(multi, rows[0]).price, 10194.41);
+assert.equal(ui.indexQuoteBasis(multi, false), '全天结束价');
+assert.equal(basis(multi, false), '全天结束价');
+assert.equal(ui.indexQuote(multi).price, 10215.48);
+
+state.data.session = 'post';
+assert.equal(ui.indexQuoteBasis(full), '');
+assert.equal(basis(full), '');
+assert.equal(ui.indexQuoteBasis(multi), '');
+assert.equal(ui.indexQuoteBasis({ ...full, period: 'regular' }), '');
+assert.equal(ui.indexQuoteBasis({ ...full, tradingDay: false }), '官方收盘');
+assert.equal(ui.indexQuoteBasis({ ...multi, tradingDay: false }), '全天结束价');
+assert.equal(ui.indexQuoteBasis(null), '');
+ui.renderIndexQuoteBasis(null, false);
+assert.equal(els.indexChartBasis.hidden, true);
