@@ -342,6 +342,21 @@
     };
   }
 
+  function inspectPointerIntent(source, type, options = {}) {
+    if (source !== 'scrubber') return 'ignore';
+    const dragging = Boolean(options.dragging);
+    if (type === 'pointerdown') {
+      const pointerType = options.pointerType || 'mouse';
+      if (pointerType === 'mouse' && Number(options.button) !== 0) return 'ignore';
+      return 'start';
+    }
+    if (type === 'pointermove') return dragging ? 'move' : 'ignore';
+    if (type === 'pointerup' || type === 'pointercancel' || type === 'lostpointercapture') {
+      return dragging ? 'end' : 'ignore';
+    }
+    return 'ignore';
+  }
+
   return {
     DEFAULT_TICK_COUNT,
     MUTE_KEY,
@@ -374,6 +389,7 @@
     writeMute,
     createClickGate,
     inspectQuoteFromPoint,
-    restoreHeadline
+    restoreHeadline,
+    inspectPointerIntent
   };
 });

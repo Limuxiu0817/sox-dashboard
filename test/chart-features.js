@@ -135,6 +135,26 @@ function testScrubberInspectAndRestore() {
   assert.equal(features.candleOhlc(candles[candleInspect.rowIndex]).open, 10);
 }
 
+function testInspectRequiresScrubberPress() {
+  assert.equal(features.inspectPointerIntent('chart', 'pointermove', { dragging: false, pointerType: 'mouse', button: 0 }), 'ignore');
+  assert.equal(features.inspectPointerIntent('chart', 'pointerdown', { dragging: false, pointerType: 'mouse', button: 0 }), 'ignore');
+  assert.equal(features.inspectPointerIntent('chart', 'pointermove', { dragging: true, pointerType: 'mouse', button: 0 }), 'ignore');
+  assert.equal(features.inspectPointerIntent('scrubber', 'pointermove', { dragging: false, pointerType: 'mouse', button: 0 }), 'ignore');
+  assert.equal(features.inspectPointerIntent('scrubber', 'pointermove', { dragging: false, pointerType: 'touch' }), 'ignore');
+  assert.equal(features.inspectPointerIntent('scrubber', 'pointerdown', { dragging: false, pointerType: 'mouse', button: 2 }), 'ignore');
+  assert.equal(features.inspectPointerIntent('scrubber', 'pointerdown', { dragging: false, pointerType: 'mouse', button: 0 }), 'start');
+  assert.equal(features.inspectPointerIntent('scrubber', 'pointerdown', { dragging: false, pointerType: 'touch', button: 0 }), 'start');
+  assert.equal(features.inspectPointerIntent('scrubber', 'pointermove', { dragging: true, pointerType: 'mouse', button: 0 }), 'move');
+  assert.equal(features.inspectPointerIntent('scrubber', 'pointerup', { dragging: true, pointerType: 'mouse', button: 0 }), 'end');
+  assert.equal(features.inspectPointerIntent('scrubber', 'pointercancel', { dragging: true, pointerType: 'touch' }), 'end');
+  assert.equal(features.inspectPointerIntent('scrubber', 'pointerup', { dragging: false, pointerType: 'mouse', button: 0 }), 'ignore');
+
+  const app = require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/app.js'), 'utf8');
+  assert.equal(app.includes('bindChartInspect('), false);
+  assert.match(app, /inspectIntentFor\('scrubber', event, dragging\) !== 'start'/);
+  assert.match(app, /inspectIntentFor\('scrubber', event, dragging\) !== 'move'/);
+}
+
 function testMutePersistenceAndClickThrottle() {
   const storage = memoryStorage();
   assert.equal(features.readMute(storage), false);
@@ -153,5 +173,6 @@ function testMutePersistenceAndClickThrottle() {
 testOhlcAggregation();
 testMultiDayDoesNotCrossDayKey();
 testScrubberInspectAndRestore();
+testInspectRequiresScrubberPress();
 testMutePersistenceAndClickThrottle();
 console.log('chart feature tests passed');
