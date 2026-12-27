@@ -1133,64 +1133,60 @@ function ratioFromTrack(track, clientX) {
   return (clientX - rect.left) / Math.max(1, rect.width);
 }
 
+function inspectIntentFor(source, event, dragging) {
+  if (!chartFeatures?.inspectPointerIntent) return 'ignore';
+  return chartFeatures.inspectPointerIntent(source, event.type, {
+    dragging,
+    pointerType: event.pointerType,
+    button: event.button
+  });
+}
+
 function bindScrubber(kind, track) {
   if (!track) return;
+  let dragging = false;
+  let activePointerId = null;
   const start = (clientX) => {
     unlockClickAudio();
     window.cancelAnimationFrame(springFrames[kind]);
     applyInspectRatio(kind, ratioFromTrack(track, clientX), false);
+    detentFeedback();
   };
   const move = (clientX) => {
-    if (!currentInspect(kind).active) return;
+    if (!dragging || !currentInspect(kind).active) return;
     applyInspectRatio(kind, ratioFromTrack(track, clientX), true);
   };
-  const end = () => releaseInspect(kind);
+  const end = (event) => {
+    const intent = inspectIntentFor('scrubber', event || { type: 'pointerup' }, dragging);
+    if (intent !== 'end') return;
+    if (event && activePointerId != null && event.pointerId !== activePointerId) return;
+    dragging = false;
+    activePointerId = null;
+    releaseInspect(kind);
+  };
   track.addEventListener('pointerdown', (event) => {
+    if (inspectIntentFor('scrubber', event, dragging) !== 'start') return;
     event.preventDefault();
-    track.setPointerCapture(event.pointerId);
+    dragging = true;
+    activePointerId = event.pointerId;
+    try {
+      track.setPointerCapture(event.pointerId);
+    } catch {
+      /* capture is best-effort */
+    }
     start(event.clientX);
   });
   track.addEventListener('pointermove', (event) => {
-    if (event.buttons || currentInspect(kind).active) move(event.clientX);
+    if (inspectIntentFor('scrubber', event, dragging) !== 'move') return;
+    if (activePointerId != null && event.pointerId !== activePointerId) return;
+    move(event.clientX);
   });
   track.addEventListener('pointerup', end);
   track.addEventListener('pointercancel', end);
+  track.addEventListener('lostpointercapture', end);
   track.addEventListener('touchmove', (event) => {
     event.preventDefault();
   }, { passive: false });
-}
-
-function bindChartInspect(kind, canvas) {
-  if (!canvas) return;
-  const pointX = (event) => event.clientX - canvas.getBoundingClientRect().left;
-  const inspectAt = (event, withFeedback) => {
-    const view = currentView(kind);
-    if (!view?.rows?.length) return;
-    const x = pointX(event);
-    const ratio = chartFeatures
-      ? chartFeatures.clampRatio((x - view.padLeft) / Math.max(1, view.chartWidth))
-      : 0;
-    applyInspectRatio(kind, ratio, withFeedback, x);
-  };
-  canvas.addEventListener('pointerdown', (event) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    unlockClickAudio();
-    canvas.setPointerCapture(event.pointerId);
-    inspectAt(event, false);
-  });
-  canvas.addEventListener('pointermove', (event) => {
-    if (event.pointerType === 'mouse' && !event.buttons && !currentInspect(kind).active) {
-      inspectAt(event, true);
-      return;
-    }
-    if (event.buttons || currentInspect(kind).active) inspectAt(event, true);
-  });
-  canvas.addEventListener('pointerup', () => releaseInspect(kind));
-  canvas.addEventListener('pointercancel', () => releaseInspect(kind));
-  canvas.addEventListener('pointerleave', () => {
-    if (!currentInspect(kind).active) return;
-    if (kind === 'index' || kind === 'modal') releaseInspect(kind);
-  });
 }
 
 function drawCandles(ctx, rows, xAt, yAt, upColor, downColor, chartWidth) {
@@ -2797,8 +2793,6 @@ paintScrubber('index', 1, false);
 paintScrubber('modal', 1, false);
 bindScrubber('index', els.indexScrubTrack);
 bindScrubber('modal', els.modalScrubTrack);
-bindChartInspect('index', els.indexChart);
-bindChartInspect('modal', els.minuteChart);
 
 function bindChartModeGroup(group) {
   if (!group) return;
