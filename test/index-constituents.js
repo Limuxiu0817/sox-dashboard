@@ -162,7 +162,8 @@ async function testSync(key) {
     assert.equal(stock.category, '新增成分');
     assert.equal(ctx.store[symbol].name, stock.name);
   }
-  assert.equal(server.estimatePeriodPrice(key, 'regular', 1000), 1100);
+  assert.ok(Math.abs(server.estimatePeriodPrice(key, 'regular', 1000) -
+    (1000 + 100 * first.weight)) < 1e-8);
   const refreshed = await request('/api/refresh?index=' + key);
   assertAligned(key, refreshed);
   assert.equal(ctx.indexDays.has(date), false);

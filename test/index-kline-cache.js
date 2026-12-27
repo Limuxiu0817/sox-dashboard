@@ -311,6 +311,7 @@ async function main() {
   process.env.CANONICAL_FOREGROUND_WAIT_MS = '400';
   Date.now = () => now;
   server = require('../server');
+  server.__indexFeeds.trend = async () => null;
   server.__historyPool.request = async () => {
     historyCalls += 1;
     if (historyDelayMs) await new Promise((resolve) => setTimeout(resolve, historyDelayMs));

@@ -1,0 +1,3 @@
+# Keep the bytes hashed in public/index.html identical across checkouts.
+public/*.js text eol=lf
+public/*.css text eol=lf

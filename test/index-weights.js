@@ -8,6 +8,7 @@ const zlib = require('node:zlib');
 const { EventEmitter } = require('node:events');
 process.env.SOX_SKIP_LISTEN = '1';
 const server = require('../server');
+server.__indexFeeds.trend = server.__indexFeeds.quote = async () => null;
 const {
   fallbackWeights, modifiedWeights, rankedMembers, weightCoverage, validatedWeights
 } = require('../index-weights');
@@ -129,7 +130,7 @@ function testBasket(key, head, tail, missing) {
   const ctx = setup(key, store);
   const weights = server.indexWeightsForDate(key, friday);
   const coverage = weights[head] + weights[tail];
-  const share = weights[head] / coverage;
+  const share = weights[head];
   const history = { members: lists[key], rows: {
     [head]: bars(pre, 110, 110, 100),
     [tail]: bars(pre + 60000, 100, 110)
@@ -148,11 +149,14 @@ function testBasket(key, head, tail, missing) {
   ctx.weightHistory = new Map([[friday, {
     weightDate: friday, weights: { ...weights, [head]: weights[tail], [tail]: weights[head] }
   }]]);
-  assert.deepEqual(calculate(), rows);
+  const expanded = calculate();
+  near(expanded[0].close, rows[0].close);
+  near(expanded[1].close, rows[1].close + 1000 * weights[missing]);
+  near(expanded[2].close, rows[2].close + 1000 * weights[missing]);
   history.rows[tail] = [];
   history.rows[head] = bars(pre + 180000, 100);
-  near(calculate().at(-1).close, rows.at(-1).close);
-  near(stats.coverage, coverage);
+  near(calculate().at(-1).close, expanded.at(-1).close);
+  near(stats.coverage, coverage + weights[missing]);
   near(server.indexWeightsForDate(key, '2026-12-21')[head], weights[tail]);
 
   for (const symbol of [head, tail]) {
@@ -179,7 +183,7 @@ function testBasket(key, head, tail, missing) {
   restarted.weightHistory = new Map([['2026-12-21', ctx.weightHistory.get(friday)]]);
   server.restoreDailyBaskets(persisted);
   near(server.indexWeightsForDate(key, friday)[head], weights[head]);
-  assert.equal(restarted.indexDays.get(friday).history.members.length, 2);
+  assert.equal(restarted.indexDays.get(friday).history.members.length, 3);
   near(restarted.indexDays.get(friday).snapshot.coverage, coverage);
 }
 
@@ -214,14 +218,14 @@ async function testLive(key) {
     const first = await request(url);
     assert.ok(first.estimated);
     near(first.estimatedCoverage, weights[a] + weights[b]);
-    near(first.price, 1000 + 100 * weights[a] / (weights[a] + weights[b]));
+    near(first.price, 1000 + 100 * weights[a]);
     setStock(c, 150);
     ctx.store[a].marketCap = 1e13;
     ctx.store[b].marketCap = 1;
     Date.now = () => regular + 240000;
     const next = await request(url);
-    near(next.price, first.price);
-    near(next.estimatedCoverage, first.estimatedCoverage);
+    near(next.price, first.price + 500 * weights[c]);
+    near(next.estimatedCoverage, first.estimatedCoverage + weights[c]);
   } finally {
     Date.now = now;
     server.__previousCloseCache.delete(key);
@@ -247,7 +251,7 @@ async function testCoverage(key) {
     const replay = await request('/api/index-kline?fast=1&index=' + key + '&period=pre&days=' + days);
     near(replay.estimatedCoverage, weightCoverage(weights, covered));
     assert.equal(replay.estimated, true);
-    near(replay.price, 1010);
+    near(replay.price, 1000 + 10 * weightCoverage(weights, covered));
     if (days > 1) {
       const earlier = server.indexWeightsForDate(key, '2026-12-17');
       near(replay.estimatedCoverageByDate['2026-12-17'], weightCoverage(earlier, covered.slice(0, 5)));
