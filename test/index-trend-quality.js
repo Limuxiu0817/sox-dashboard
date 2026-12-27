@@ -12,6 +12,7 @@ const file = path.join(dir, 'index_trend_snapshots.json.gz');
 process.env.SOX_SKIP_LISTEN = '1';
 process.env.INDEX_TREND_SNAPSHOT_FILE = file;
 const server = require('../server');
+server.__indexFeeds.trend = server.__indexFeeds.quote = async () => null;
 const friday = '2026-12-18';
 const et = (time, date = friday) => Date.parse(date + 'T' + time + ':00-05:00');
 const point = (time, close, date) => ({ ts: et(time, date), close });

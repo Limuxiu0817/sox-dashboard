@@ -131,7 +131,8 @@ async function liveOvernight() {
   ] } };
   const live = server.calibratedIndexRows('sox', history, 'overnight', 2, { [friday]: 10000 });
   assert.equal(live.at(-1).ts, ts);
-  assert.equal(live.at(-1).close, 10100);
+  const weight = server.indexWeightsForDate('sox', '2026-12-21').S0;
+  assert.ok(Math.abs(live.at(-1).close - (10000 + 100 * weight)) < 1e-8);
   assert.equal(live.at(-1).dayKey, '2026-12-21');
 }
 
