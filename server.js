@@ -788,7 +788,10 @@ function loadStore(file) {
   try {
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (parsed && typeof parsed === 'object') return parsed;
+      if (parsed && typeof parsed === 'object') {
+        for (const stock of Object.values(parsed)) sanitizeStoredHistory(stock);
+        return parsed;
+      }
     }
   } catch (err) {
     console.error('读取历史快照失败，将使用空数据。', err.message);
@@ -1866,8 +1869,29 @@ function pct(base, value) {
   return ((value - base) / base) * 100;
 }
 
+function parseMarketNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (value == null || value === '') return null;
+  const parsed = Number(String(value).replace(/[$,\s]/g, ''));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function positivePrice(value) {
   return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function validHistoryRange(high, low) {
+  const highValue = positivePrice(Number(high));
+  const lowValue = positivePrice(Number(low));
+  if (highValue == null || lowValue == null || highValue < lowValue) return null;
+  return { high: highValue, low: lowValue };
+}
+
+function sanitizeStoredHistory(stock) {
+  if (!stock || typeof stock !== 'object') return stock;
+  if (!positivePrice(Number(stock.historyHigh))) delete stock.historyHigh;
+  if (!positivePrice(Number(stock.historyLow))) delete stock.historyLow;
+  return stock;
 }
 
 function stockPriceRanges(stock) {
@@ -2478,8 +2502,13 @@ function mergeFutu(stock, row, session, etLabel, list, now) {
   stock.tradeDate = tradeDate;
   stock.prevClose = round(sessionBase, 3);
   if (marketCap) stock.marketCap = round(marketCap, 0);
-  if (historyHigh) stock.historyHigh = round(historyHigh, 3);
-  if (historyLow) stock.historyLow = round(historyLow, 3);
+  if (positivePrice(historyHigh)) stock.historyHigh = round(historyHigh, 3);
+  if (positivePrice(historyLow)) {
+    stock.historyLow = round(historyLow, 3);
+  } else if (!positivePrice(stock.historyLow)) {
+    delete stock.historyLow;
+  }
+  stock.historyQuoteValid = Boolean(positivePrice(historyHigh) && positivePrice(historyLow));
 
   stock.regular = sessionValue(
     lastPrice,
@@ -4906,13 +4935,16 @@ function loadAllTimeMetaCache() {
   try {
     if (!fs.existsSync(ALL_TIME_META_FILE)) return;
     const parsed = JSON.parse(fs.readFileSync(ALL_TIME_META_FILE, 'utf8'));
+    let droppedInvalid = false;
     for (const [symbol, meta] of Object.entries(parsed || {})) {
-      const high = Number(meta?.high);
-      const low = Number(meta?.low);
-      if (!Number.isFinite(high) || !Number.isFinite(low) || high <= 0 || low <= 0) continue;
+      const range = validHistoryRange(round(meta?.high, 3), round(meta?.low, 3));
+      if (!range) {
+        droppedInvalid = true;
+        continue;
+      }
       allTimeCache.set(symbol, {
-        high,
-        low,
+        high: range.high,
+        low: range.low,
         source: meta.source || '历史缓存',
         coverageStart: meta.coverageStart || null,
         coverageEnd: meta.coverageEnd || null,
@@ -4924,6 +4956,7 @@ function loadAllTimeMetaCache() {
             : new Date(Date.now() + 7 * 86400000).toISOString())
       });
     }
+    if (droppedInvalid) persistAllTimeMetaCache();
   } catch (err) {
     console.error('读取历史高低缓存失败。', err.message);
   }
@@ -4932,7 +4965,11 @@ function loadAllTimeMetaCache() {
 function persistAllTimeMetaCache() {
   try {
     ensureDirs();
-    const payload = Object.fromEntries([...allTimeCache.entries()].sort(([a], [b]) => a.localeCompare(b)));
+    const payload = Object.fromEntries(
+      [...allTimeCache.entries()]
+        .filter(([, meta]) => validHistoryRange(meta?.high, meta?.low))
+        .sort(([a], [b]) => a.localeCompare(b))
+    );
     const tempFile = `${ALL_TIME_META_FILE}.tmp`;
     fs.writeFileSync(tempFile, JSON.stringify(payload), 'utf8');
     fs.renameSync(tempFile, ALL_TIME_META_FILE);
@@ -4950,11 +4987,24 @@ function latestStoredStock(symbol) {
   return null;
 }
 
+function applyHistoryRangeToStores(symbol, high, low) {
+  const range = validHistoryRange(high, low);
+  if (!range || !contexts) return range;
+  for (const key of INDEX_KEYS) {
+    const stock = contexts[key]?.store?.[symbol];
+    if (!stock) continue;
+    stock.historyHigh = round(range.high, 3);
+    stock.historyLow = round(range.low, 3);
+  }
+  return range;
+}
+
 function rememberAllTimeMeta(symbol, meta) {
-  if (!meta || !Number.isFinite(meta.high) || !Number.isFinite(meta.low)) return null;
+  const range = validHistoryRange(round(meta?.high, 3), round(meta?.low, 3));
+  if (!range) return null;
   const normalized = {
-    high: meta.high,
-    low: meta.low,
+    high: range.high,
+    low: range.low,
     source: meta.source || 'Futu OpenD',
     coverageStart: meta.coverageStart || null,
     coverageEnd: meta.coverageEnd || null,
@@ -4967,6 +5017,7 @@ function rememberAllTimeMeta(symbol, meta) {
   allTimeCache.set(symbol, normalized);
   allTimeMetaMisses.delete(symbol);
   persistAllTimeMetaCache();
+  applyHistoryRangeToStores(symbol, normalized.high, normalized.low);
   return normalized;
 }
 
@@ -5018,7 +5069,7 @@ function fetchFutuMetaProcess(symbol) {
           const jsonText =
             jsonStart >= 0 && jsonEnd > jsonStart ? stdout.slice(jsonStart, jsonEnd + 1) : stdout;
           const parsed = JSON.parse(jsonText);
-          if (parsed && parsed.ok && Number.isFinite(parsed.high) && Number.isFinite(parsed.low)) {
+          if (parsed && parsed.ok && validHistoryRange(parsed.high, parsed.low)) {
             resolve({ high: parsed.high, low: parsed.low });
           } else {
             resolve(null);
@@ -5044,7 +5095,7 @@ async function fetchNasdaqChartMeta(symbol) {
       'User-Agent': 'Mozilla/5.0 SoxDashboard/1.0',
       Referer: `https://www.nasdaq.com/market-activity/stocks/${symbol.toLowerCase()}`
     },
-    signal: AbortSignal.timeout(35000)
+    signal: AbortSignal.timeout(8000)
   });
   if (!response.ok) throw new Error(`Nasdaq 历史图 HTTP ${response.status}`);
   const payload = await response.json();
@@ -5056,8 +5107,8 @@ async function fetchNasdaqChartMeta(symbol) {
   let coverageEnd = null;
   for (const row of rows) {
     const point = row?.z || {};
-    const highValue = Number(point.high);
-    const lowValue = Number(point.low);
+    const highValue = parseMarketNumber(point.high);
+    const lowValue = parseMarketNumber(point.low);
     const date = point.dateTime || null;
     if (Number.isFinite(highValue) && highValue > 0) {
       high = high === null ? highValue : Math.max(high, highValue);
@@ -5070,16 +5121,102 @@ async function fetchNasdaqChartMeta(symbol) {
       coverageEnd = date;
     }
   }
-  if (!Number.isFinite(high) || !Number.isFinite(low)) {
+  const range = validHistoryRange(high, low);
+  if (!range) {
     throw new Error('Nasdaq 历史图高低值无效');
   }
   return {
-    high,
-    low,
+    high: range.high,
+    low: range.low,
     source: 'Nasdaq 官方历史图',
     coverageStart,
     coverageEnd
   };
+}
+
+async function fetchYahooChartMeta(symbol) {
+  const url = new URL(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`);
+  url.searchParams.set('period1', '0');
+  url.searchParams.set('period2', '9999999999');
+  url.searchParams.set('interval', '1d');
+  const response = await fetch(url, {
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'Mozilla/5.0 SoxDashboard/1.0'
+    },
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) throw new Error(`Yahoo 历史图 HTTP ${response.status}`);
+  const payload = await response.json();
+  const result = payload?.chart?.result?.[0];
+  const timestamps = result?.timestamp;
+  const quote = result?.indicators?.quote?.[0];
+  if (!Array.isArray(timestamps) || !quote || !Array.isArray(quote.high) || !Array.isArray(quote.low)) {
+    throw new Error('Yahoo 历史图暂无数据');
+  }
+  let high = null;
+  let low = null;
+  let coverageStart = null;
+  let coverageEnd = null;
+  for (let index = 0; index < timestamps.length; index += 1) {
+    const highValue = Number(quote.high[index]);
+    const lowValue = Number(quote.low[index]);
+    const ts = Number(timestamps[index]);
+    if (Number.isFinite(highValue) && highValue > 0) {
+      high = high === null ? highValue : Math.max(high, highValue);
+    }
+    if (Number.isFinite(lowValue) && lowValue > 0) {
+      low = low === null ? lowValue : Math.min(low, lowValue);
+    }
+    if (Number.isFinite(ts)) {
+      const date = new Date(ts * 1000).toISOString().slice(0, 10);
+      if (!coverageStart) coverageStart = date;
+      coverageEnd = date;
+    }
+  }
+  const range = validHistoryRange(high, low);
+  if (!range) throw new Error('Yahoo 历史图高低值无效');
+  return {
+    high: range.high,
+    low: range.low,
+    source: 'Yahoo 历史图',
+    coverageStart,
+    coverageEnd
+  };
+}
+
+function mergeHistoryMeta(primary, secondary) {
+  const left = primary && validHistoryRange(primary.high, primary.low) ? primary : null;
+  const right = secondary && validHistoryRange(secondary.high, secondary.low) ? secondary : null;
+  if (!left) return right;
+  if (!right) return left;
+  const leftStart = Date.parse(left.coverageStart || '') || Infinity;
+  const rightStart = Date.parse(right.coverageStart || '') || Infinity;
+  const earlier = leftStart <= rightStart ? left : right;
+  return {
+    high: Math.max(left.high, right.high),
+    low: Math.min(left.low, right.low),
+    source: earlier.source,
+    coverageStart: earlier.coverageStart || left.coverageStart || right.coverageStart,
+    coverageEnd: right.coverageEnd || left.coverageEnd
+  };
+}
+
+async function fetchFullHistoryMeta(symbol) {
+  if (marketForSymbol(symbol) !== 'US') return null;
+  let nasdaq = null;
+  let yahoo = null;
+  try {
+    nasdaq = await fetchNasdaqChartMeta(symbol);
+  } catch (err) {
+    console.error(`读取 ${symbol} 历史高低失败。`, err.message);
+  }
+  try {
+    yahoo = await fetchYahooChartMeta(symbol);
+  } catch (err) {
+    console.error(`读取 ${symbol} Yahoo 历史高低失败。`, err.message);
+  }
+  return mergeHistoryMeta(nasdaq, yahoo);
 }
 
 async function fetchFutuMetaUncached(symbol) {
@@ -5088,20 +5225,30 @@ async function fetchFutuMetaUncached(symbol) {
   if (message === null) {
     meta = await fetchFutuMetaProcess(symbol);
     if (meta) meta.source = 'Futu OpenD';
-  } else if (message.ok && Number.isFinite(message.high) && Number.isFinite(message.low)) {
+  } else if (message.ok && validHistoryRange(message.high, message.low)) {
     meta = { high: message.high, low: message.low, source: 'Futu OpenD' };
   }
   return meta;
 }
 
+function usableCachedMeta(cached) {
+  return Boolean(cached && validHistoryRange(cached.high, cached.low));
+}
+
 async function fetchFutuMeta(symbol, { futuOnly = false } = {}) {
   loadAllTimeMetaCache();
-  const cached = allTimeCache.get(symbol);
+  let cached = allTimeCache.get(symbol);
+  if (cached && !usableCachedMeta(cached)) {
+    allTimeCache.delete(symbol);
+    persistAllTimeMetaCache();
+    cached = null;
+  }
   const storedStock = latestStoredStock(symbol);
   const livePrice = Number(storedStock?.full?.price ?? storedStock?.regular?.price);
-  const snapshotHigh = Number(storedStock?.historyHigh);
-  const snapshotLow = Number(storedStock?.historyLow);
-  if (Number.isFinite(snapshotHigh) && Number.isFinite(snapshotLow)) {
+  const snapshotHigh = positivePrice(Number(storedStock?.historyHigh));
+  const snapshotLow = positivePrice(Number(storedStock?.historyLow));
+  const quoteRangeValid = Boolean(storedStock?.historyQuoteValid && snapshotHigh && snapshotLow);
+  if (quoteRangeValid) {
     const high = Number.isFinite(livePrice) ? Math.max(snapshotHigh, livePrice) : snapshotHigh;
     const changed =
       !cached ||
@@ -5117,40 +5264,54 @@ async function fetchFutuMeta(symbol, { futuOnly = false } = {}) {
         coverageEnd: etDateString(Date.now())
       });
     }
+    applyHistoryRangeToStores(symbol, high, snapshotLow);
   }
   if (cached && Number.isFinite(livePrice) && livePrice > cached.high) {
     cached.high = livePrice;
     cached.updatedAt = new Date().toISOString();
     persistAllTimeMetaCache();
+    applyHistoryRangeToStores(symbol, cached.high, cached.low);
   }
-  if (cached) {
+  if (cached && quoteRangeValid) {
     const upgradeAt = Date.parse(cached.upgradeAfter || '');
     if (cached.source === 'Futu OpenD' || !Number.isFinite(upgradeAt) || Date.now() < upgradeAt) {
+      applyHistoryRangeToStores(symbol, cached.high, cached.low);
       return cached;
     }
+  } else if (cached && usableCachedMeta(cached) && !quoteRangeValid) {
+    const high = Math.max(cached.high, snapshotHigh || 0, Number.isFinite(livePrice) ? livePrice : 0);
+    applyHistoryRangeToStores(symbol, high, cached.low);
+    return { ...cached, high };
   }
   const missedAt = allTimeMetaMisses.get(symbol) || 0;
-  if (Date.now() - missedAt < 10 * 60 * 1000) return null;
+  if (Date.now() - missedAt < 10 * 60 * 1000) return usableCachedMeta(cached) ? cached : null;
   if (allTimeMetaInFlight.has(symbol)) return allTimeMetaInFlight.get(symbol);
   const task = (async () => {
-    const futuMeta = await fetchFutuMetaUncached(symbol);
-    let meta = futuMeta;
-    if (!meta && cached) {
+    const snapshotLowInvalid = Boolean(storedStock) && !quoteRangeValid;
+    let meta = null;
+    if (!snapshotLowInvalid) {
+      meta = await fetchFutuMetaUncached(symbol);
+    }
+    if (!meta && cached && quoteRangeValid) {
       cached.upgradeAfter = new Date(Date.now() + 7 * 86400000).toISOString();
       persistAllTimeMetaCache();
+      applyHistoryRangeToStores(symbol, cached.high, cached.low);
       return cached;
     }
-    if (!meta && futuOnly) return null;
-    if (!meta && marketForSymbol(symbol) === 'US') {
-      try {
-        meta = await fetchNasdaqChartMeta(symbol);
-      } catch (err) {
-        console.error(`读取 ${symbol} 历史高低失败。`, err.message);
-      }
+    if (!meta && futuOnly) {
+      if (snapshotLowInvalid) meta = await fetchFutuMetaUncached(symbol);
+      if (!meta) return usableCachedMeta(cached) ? cached : null;
+    }
+    if (!meta) {
+      meta = await fetchFullHistoryMeta(symbol);
     }
     if (!meta) {
       allTimeMetaMisses.set(symbol, Date.now());
-      return null;
+      return usableCachedMeta(cached) ? cached : null;
+    }
+    if (snapshotHigh) meta = { ...meta, high: Math.max(meta.high, snapshotHigh) };
+    if (Number.isFinite(livePrice) && livePrice > 0) {
+      meta = { ...meta, high: Math.max(meta.high, livePrice) };
     }
     return rememberAllTimeMeta(symbol, meta);
   })().finally(() => {
@@ -5158,6 +5319,40 @@ async function fetchFutuMeta(symbol, { futuOnly = false } = {}) {
   });
   allTimeMetaInFlight.set(symbol, task);
   return task;
+}
+
+const historyRepairQueued = new Set();
+let historyRepairRunning = false;
+
+function scheduleHistoryRepair(symbol) {
+  if (!symbol || process.env.SOX_SKIP_LISTEN === '1') return;
+  historyRepairQueued.add(symbol);
+  if (historyRepairRunning) return;
+  historyRepairRunning = true;
+  (async () => {
+    while (historyRepairQueued.size) {
+      const next = historyRepairQueued.values().next().value;
+      historyRepairQueued.delete(next);
+      try {
+        await fetchFutuMeta(next);
+      } catch (err) {
+        console.error(`修复 ${next} 历史高低失败。`, err.message);
+      }
+    }
+  })().finally(() => {
+    historyRepairRunning = false;
+    if (historyRepairQueued.size) scheduleHistoryRepair(historyRepairQueued.values().next().value);
+  });
+}
+
+function scheduleInvalidHistoryRepairs(store, constituents) {
+  for (const item of constituents || []) {
+    const stock = store?.[item.symbol];
+    if (!stock) continue;
+    if (!positivePrice(stock.historyHigh) || !positivePrice(stock.historyLow)) {
+      scheduleHistoryRepair(item.symbol);
+    }
+  }
 }
 
 const refreshInFlight = new Map();
@@ -5380,6 +5575,7 @@ async function refreshDataInner(indexKey) {
   ctx.status = status;
   persistStore(def.snapshotFile, store);
   persistMinuteSnapshots();
+  scheduleInvalidHistoryRepairs(store, constituents);
 }
 
 function buildAiSectorOverview(period) {
@@ -7888,11 +8084,12 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const meta = await fetchFutuMeta(symbol);
+      const range = validHistoryRange(round(meta?.high, 3), round(meta?.low, 3));
       sendJson(res, {
         ok: true,
         symbol,
-        high: meta?.high ?? null,
-        low: meta?.low ?? null,
+        high: range?.high ?? null,
+        low: range?.low ?? null,
         source: meta?.source ?? null,
         coverageStart: meta?.coverageStart ?? null,
         coverageEnd: meta?.coverageEnd ?? null,
@@ -8487,6 +8684,7 @@ const server = http.createServer(async (req, res) => {
 
 async function start() {
   ensureDirs();
+  loadAllTimeMetaCache();
   loadCanonicalMultiDayCache();
   loadDailyCloses();
   loadIndexPreviousCloseCache();
@@ -8546,6 +8744,12 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 if (process.env.SOX_SKIP_LISTEN === '1') {
   module.exports = {
     stockPriceRanges,
+    validHistoryRange,
+    mergeFutu,
+    fetchFutuMeta,
+    loadAllTimeMetaCache,
+    rememberAllTimeMeta,
+    applyHistoryRangeToStores,
     fullDayClose,
     mergeIndexSeries,
     seriesStartsLate,
@@ -8628,7 +8832,14 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
       canonicalMultiDayInFlight.clear();
     },
     __canonicalInFlight: canonicalMultiDayInFlight,
-    __sessionCache: indexSessionSeriesCache
+    __sessionCache: indexSessionSeriesCache,
+    __allTimeCache: allTimeCache,
+    __resetAllTimeMetaState() {
+      allTimeCache.clear();
+      allTimeCacheLoaded = false;
+      allTimeMetaMisses.clear();
+      allTimeMetaInFlight.clear();
+    }
   };
 } else {
   start();

@@ -34,6 +34,7 @@ from futu import (  # noqa: E402
     SimpleFilter,
     SubType,
 )
+from futu_meta import fetch_history_range  # noqa: E402
 
 
 SESSION_MAP = {
@@ -386,22 +387,10 @@ def fetch_index_daily(ctx, symbol, start, end):
 
 
 def fetch_meta(ctx, symbol):
-    now = datetime.now(timezone.utc)
-    market, _ = split_market_code(symbol)
-    result = ctx.request_history_kline(
-        futu_code(symbol),
-        start="1970-01-01 00:00:00",
-        end=now.strftime("%Y-%m-%d %H:%M:%S"),
-        ktype=KLType.K_DAY,
-        autype=AuType.QFQ,
-        session=Session.RTH if market == "HK" else Session.ALL,
-        max_count=100000,
-    )
-    ret = result[0]
-    data = result[1] if len(result) > 1 else None
-    if ret != RET_OK or data is None or len(data) == 0:
+    meta = fetch_history_range(ctx, symbol)
+    if not meta:
         return {"high": None, "low": None}
-    return {"high": float(data["high"].max()), "low": float(data["low"].min())}
+    return {"high": meta["high"], "low": meta["low"]}
 
 
 def main():
@@ -476,7 +465,10 @@ def main():
                 emit({"id": request_id, "ok": True, "rows": rows})
             elif op == "meta":
                 meta = fetch_meta(get_ctx(), str(request.get("symbol", "")).strip().upper())
-                emit({"id": request_id, "ok": True, "high": meta["high"], "low": meta["low"]})
+                if meta["high"] is None or meta["low"] is None:
+                    emit({"id": request_id, "ok": False, "error": "历史高低无效"})
+                else:
+                    emit({"id": request_id, "ok": True, "high": meta["high"], "low": meta["low"]})
             else:
                 emit({"id": request_id, "ok": False, "error": f"unknown op: {op}"})
         except Exception as exc:  # 连接异常时丢弃上下文，下次请求自动重连

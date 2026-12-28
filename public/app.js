@@ -2201,12 +2201,17 @@ async function loadStockChart(symbol, period, options = {}) {
   }
 }
 
+function formatHistoryPrice(value) {
+  const price = Number(value);
+  return Number.isFinite(price) && price > 0 ? price.toFixed(2) : '--';
+}
+
 async function loadStockMeta(symbol) {
   if (!symbol) return;
   const cached = state.metaCache.get(symbol);
   if (cached) {
-    setFigure(els.summaryHigh, cached.high?.toFixed?.(2) || '--');
-    setFigure(els.summaryLow, cached.low?.toFixed?.(2) || '--');
+    setFigure(els.summaryHigh, formatHistoryPrice(cached.high));
+    setFigure(els.summaryLow, formatHistoryPrice(cached.low));
     return cached;
   }
   try {
@@ -2219,8 +2224,8 @@ async function loadStockMeta(symbol) {
     const meta = { high: data.high, low: data.low };
     state.metaCache.set(symbol, meta);
     if (state.modalStockSymbol === symbol) {
-      setFigure(els.summaryHigh, meta.high?.toFixed?.(2) || '--');
-      setFigure(els.summaryLow, meta.low?.toFixed?.(2) || '--');
+      setFigure(els.summaryHigh, formatHistoryPrice(meta.high));
+      setFigure(els.summaryLow, formatHistoryPrice(meta.low));
     }
     return meta;
   } catch {
