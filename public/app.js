@@ -178,6 +178,22 @@ function formatPrice(value) {
   return Number(value).toFixed(2);
 }
 
+function positiveRangePrice(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const price = Number(value);
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+function resolvePeriodRange(liveValue, rowValues, pick) {
+  const live = positiveRangePrice(liveValue);
+  if (live != null) return live;
+  const values = (rowValues || [])
+    .map((value) => positiveRangePrice(value))
+    .filter((value) => value != null);
+  if (!values.length) return null;
+  return pick === 'low' ? Math.min(...values) : Math.max(...values);
+}
+
 function formatWeight(value) {
   return Number.isFinite(value) ? `${value.toFixed(2)}%` : '--';
 }
@@ -1842,8 +1858,8 @@ function drawMinuteChart(rows, bounds) {
   setFigure(els.modalVwap, formatPrice(latestVwap));
   const liveStock = state.data?.stocks?.find((item) => item.symbol === state.modalStockSymbol);
   const livePrice = liveStock?.[state.modalPeriod]?.price;
-  const liveRangeHigh = Number(liveStock?.[state.modalPeriod]?.high);
-  const liveRangeLow = Number(liveStock?.[state.modalPeriod]?.low);
+  const liveRangeHigh = positiveRangePrice(liveStock?.[state.modalPeriod]?.high);
+  const liveRangeLow = positiveRangePrice(liveStock?.[state.modalPeriod]?.low);
   const previousClose = Number(liveStock?.prevClose);
   const livePeriod = isLiveModalPeriod();
   const scaleValues = [...values, ...vwapValues.filter((value) => Number.isFinite(value))];
@@ -1859,16 +1875,16 @@ function drawMinuteChart(rows, bounds) {
   const max = Math.max(...scaleValues);
   const firstPrice = validRows[0].close;
   const lastPrice = validRows[validRows.length - 1].close;
-  const periodHigh = Number.isFinite(liveRangeHigh)
-    ? liveRangeHigh
-    : Math.max(
-        ...validRows.map((row) => (Number.isFinite(Number(row.high)) ? Number(row.high) : row.close))
-      );
-  const periodLow = Number.isFinite(liveRangeLow)
-    ? liveRangeLow
-    : Math.min(
-        ...validRows.map((row) => (Number.isFinite(Number(row.low)) ? Number(row.low) : row.close))
-      );
+  const periodHigh = resolvePeriodRange(
+    liveRangeHigh,
+    validRows.map((row) => positiveRangePrice(row.high) ?? row.close),
+    'high'
+  );
+  const periodLow = resolvePeriodRange(
+    liveRangeLow,
+    validRows.map((row) => positiveRangePrice(row.low) ?? row.close),
+    'low'
+  );
   const endText = livePeriod ? '--' : lastPrice.toFixed(2);
   els.summaryStart.className = comparePriceClass(firstPrice, previousClose);
   els.summaryEnd.className = comparePriceClass(endText, previousClose);
@@ -1876,8 +1892,8 @@ function drawMinuteChart(rows, bounds) {
   els.summaryRangeLow.className = comparePriceClass(periodLow, previousClose);
   setFigure(els.summaryStart, firstPrice.toFixed(2));
   setFigure(els.summaryEnd, endText);
-  setFigure(els.summaryRangeHigh, periodHigh.toFixed(2));
-  setFigure(els.summaryRangeLow, periodLow.toFixed(2));
+  setFigure(els.summaryRangeHigh, periodHigh == null ? '--' : periodHigh.toFixed(2));
+  setFigure(els.summaryRangeLow, periodLow == null ? '--' : periodLow.toFixed(2));
   const rawRange = max - min || Math.abs(max) * 0.01 || 1;
   const paddedMin = min - rawRange * 0.06;
   const paddedMax = max + rawRange * 0.06;
@@ -2201,12 +2217,17 @@ async function loadStockChart(symbol, period, options = {}) {
   }
 }
 
+function formatHistoryPrice(value) {
+  const price = Number(value);
+  return Number.isFinite(price) && price > 0 ? price.toFixed(2) : '--';
+}
+
 async function loadStockMeta(symbol) {
   if (!symbol) return;
   const cached = state.metaCache.get(symbol);
   if (cached) {
-    setFigure(els.summaryHigh, cached.high?.toFixed?.(2) || '--');
-    setFigure(els.summaryLow, cached.low?.toFixed?.(2) || '--');
+    setFigure(els.summaryHigh, formatHistoryPrice(cached.high));
+    setFigure(els.summaryLow, formatHistoryPrice(cached.low));
     return cached;
   }
   try {
@@ -2219,8 +2240,8 @@ async function loadStockMeta(symbol) {
     const meta = { high: data.high, low: data.low };
     state.metaCache.set(symbol, meta);
     if (state.modalStockSymbol === symbol) {
-      setFigure(els.summaryHigh, meta.high?.toFixed?.(2) || '--');
-      setFigure(els.summaryLow, meta.low?.toFixed?.(2) || '--');
+      setFigure(els.summaryHigh, formatHistoryPrice(meta.high));
+      setFigure(els.summaryLow, formatHistoryPrice(meta.low));
     }
     return meta;
   } catch {
