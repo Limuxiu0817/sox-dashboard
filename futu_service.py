@@ -34,7 +34,7 @@ from futu import (  # noqa: E402
     SimpleFilter,
     SubType,
 )
-from futu_meta import fetch_history_range  # noqa: E402
+from futu_meta import HistoryUnavailable, fetch_history_range  # noqa: E402
 
 
 SESSION_MAP = {
@@ -200,6 +200,7 @@ def fetch_snapshot(ctx, symbols):
                 "overnightLowPrice": to_float(row.get("overnight_low_price")),
                 "historyHighPrice": to_float(row.get("highest_history_price")),
                 "historyLowPrice": to_float(row.get("lowest_history_price")),
+                "listingDate": str(row.get("listing_date") or "")[:10],
                 "updateTime": str(row.get("update_time", "")),
             }
         )
@@ -330,7 +331,7 @@ def fetch_kline(ctx, symbol, period, current, tz_offset):
     return fallback_rows or []
 
 
-def fetch_history_range(ctx, symbol, days):
+def fetch_minute_history(ctx, symbol, days):
     market, _ = split_market_code(symbol)
     now = datetime.now(
         timezone(timedelta(hours=8))
@@ -387,10 +388,7 @@ def fetch_index_daily(ctx, symbol, start, end):
 
 
 def fetch_meta(ctx, symbol):
-    meta = fetch_history_range(ctx, symbol)
-    if not meta:
-        return {"high": None, "low": None}
-    return {"high": meta["high"], "low": meta["low"]}
+    return fetch_history_range(ctx, symbol) or {"high": None, "low": None}
 
 
 def main():
@@ -452,7 +450,7 @@ def main():
                 )
                 emit({"id": request_id, "ok": True, "rows": rows})
             elif op == "history":
-                rows = fetch_history_range(
+                rows = fetch_minute_history(
                     get_ctx(),
                     str(request.get("symbol", "")).strip().upper(),
                     int(request.get("days", 5)),
@@ -468,9 +466,11 @@ def main():
                 if meta["high"] is None or meta["low"] is None:
                     emit({"id": request_id, "ok": False, "error": "历史高低无效"})
                 else:
-                    emit({"id": request_id, "ok": True, "high": meta["high"], "low": meta["low"]})
+                    emit({"id": request_id, "ok": True, **meta})
             else:
                 emit({"id": request_id, "ok": False, "error": f"unknown op: {op}"})
+        except HistoryUnavailable as exc:
+            emit({"id": request_id, "ok": False, "error": str(exc)})
         except Exception as exc:  # 连接异常时丢弃上下文，下次请求自动重连
             drop_ctx()
             emit({"id": request_id, "ok": False, "error": str(exc)})
