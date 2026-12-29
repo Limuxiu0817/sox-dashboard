@@ -2504,8 +2504,9 @@ function mergeFutu(stock, row, session, etLabel, list, now) {
   stock.tradeDate = tradeDate;
   stock.prevClose = round(sessionBase, 3);
   if (marketCap) stock.marketCap = round(marketCap, 0);
-  const listingDate = historyDate(row.listingDate);
+  const listingDate = knownListingDate(row.listingDate) || knownListingDate(stock.listingDate);
   if (listingDate) stock.listingDate = listingDate;
+  else delete stock.listingDate;
   if (positivePrice(historyHigh)) stock.historyHigh = round(historyHigh, 3);
   if (positivePrice(historyLow)) {
     stock.historyLow = round(historyLow, 3);
@@ -4922,12 +4923,22 @@ function historyDate(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) ? date : null;
 }
 
+function knownListingDate(value) {
+  const date = historyDate(value);
+  // OpenD can report the Unix epoch for unknown listings. Keep the epoch
+  // valid as a history query boundary and preserve real pre-1970 listings.
+  if (!date || date === '1970-01-01' || date === '1900-01-01' || date <= '0001-01-01') return null;
+  const parsed = new Date(date);
+  // Date.parse rolls nonexistent days (e.g. February 30) into the next month.
+  return parsed.getTime() <= Date.now() && parsed.toISOString().slice(0, 10) === date ? date : null;
+}
+
 function usableHistoryMeta(symbol, meta) {
   if (!validHistoryRange(meta?.high, meta?.low)) return false;
   const archive = listingHistory.get(symbol);
   if (archive && round(meta.low, 3) > archive.low) return false;
   if (!archive && meta.source === 'Futu OpenD' && meta.coverageStart === '上市以来') return true;
-  const listing = archive?.coverageStart || latestStoredStock(symbol)?.listingDate;
+  const listing = archive?.coverageStart || knownListingDate(latestStoredStock(symbol)?.listingDate);
   if (!listing) return true; // Unverified fallbacks still expire via upgradeAfter.
   const start = historyDate(meta.coverageStart);
   const end = historyDate(meta.coverageEnd);
@@ -5272,7 +5283,7 @@ async function fetchFullHistoryMeta(symbol) {
   } catch (err) {
     console.error(`读取 ${symbol} Yahoo 历史高低失败。`, err.message);
   }
-  return completeHistory(symbol, mergeHistoryMeta(nasdaq, yahoo));
+  return mergeHistoryMeta(nasdaq, yahoo);
 }
 
 async function fetchFutuMetaUncached(symbol) {
@@ -5284,7 +5295,7 @@ async function fetchFutuMetaUncached(symbol) {
     return null;
   }
   const { high, low, coverageStart, coverageEnd } = message;
-  return completeHistory(symbol, { high, low, coverageStart, coverageEnd, source: 'Futu OpenD' });
+  return { high, low, coverageStart, coverageEnd, source: 'Futu OpenD' };
 }
 
 function historyQuoteRange(symbol, stock) {
@@ -5305,6 +5316,20 @@ function restoredHistory(symbol, stock) {
   const cached = allTimeCache.get(symbol);
   const history = usableHistoryMeta(symbol, cached) ? cached : listingHistory.get(symbol);
   return historyWithLatestHigh(history, stock);
+}
+
+function availableHistory(symbol, partial = allTimeMetaMisses.get(symbol)?.partial) {
+  const latest = latestStoredStock(symbol);
+  const history = restoredHistory(symbol, latest) || historyWithLatestHigh(partial, latest);
+  if (history) return history;
+  // A repaired range can survive a bad quote in any index's snapshot. It has
+  // no verified coverage, so never promote it to a live "上市以来" quote.
+  for (const key of INDEX_KEYS) {
+    const stock = contexts?.[key]?.store?.[symbol];
+    const range = validHistoryRange(round(stock?.historyHigh, 3), round(stock?.historyLow, 3));
+    if (range) return historyWithLatestHigh({ ...range, source: '历史缓存' }, stock);
+  }
+  return null;
 }
 
 async function fetchFutuMeta(symbol, { futuOnly = false } = {}) {
@@ -5336,27 +5361,59 @@ async function fetchFutuMeta(symbol, { futuOnly = false } = {}) {
     }
   }
   if (cached && !historyRefreshDue(cached)) return cached;
-  const missedAt = allTimeMetaMisses.get(symbol);
-  if (missedAt && Date.now() - missedAt < HISTORY_RETRY_MS) return fallback;
-  if (allTimeMetaInFlight.has(symbol)) return allTimeMetaInFlight.get(symbol);
-  const task = (async () => {
+  const miss = allTimeMetaMisses.get(symbol);
+  if (miss?.retryAt > Date.now()) return availableHistory(symbol);
+  const pending = allTimeMetaInFlight.get(symbol);
+  if (pending) {
+    // A public request joining a Futu-only warmup still needs chart fallbacks.
+    if (!futuOnly) pending.futuOnly = false;
+    return pending.task;
+  }
+  const refresh = { futuOnly };
+  refresh.task = (async () => {
     // A missing/negative snapshot low is precisely when we need daily bars.
-    let meta = await fetchFutuMetaUncached(symbol);
-    if (!meta && !futuOnly) meta = await fetchFullHistoryMeta(symbol);
+    const daily = await fetchFutuMetaUncached(symbol).catch(err => {
+      console.error(`读取 ${symbol} 富途历史高低失败。`, err.message);
+      return null;
+    });
+    let meta = completeHistory(symbol, daily);
+    const chart = !meta && !refresh.futuOnly ? await fetchFullHistoryMeta(symbol) : null;
+    if (chart) meta = completeHistory(symbol, chart);
     // A provider outage must not replace a previously longer history with
     // a shorter chart, even if the snapshot lacks an explicit listing date.
     const previousStart = historyDate(cached?.coverageStart);
     const nextStart = historyDate(meta?.coverageStart);
-    if (!meta || (previousStart && (!nextStart || nextStart > previousStart))) {
-      if (!futuOnly) allTimeMetaMisses.set(symbol, Date.now());
-      return fallback;
+    if (meta && (!previousStart || (nextStart && nextStart <= previousStart))) {
+      const saved = rememberAllTimeMeta(symbol, historyWithLatestHigh(meta, latestStoredStock(symbol)));
+      if (saved) return saved;
     }
-    return rememberAllTimeMeta(symbol, historyWithLatestHigh(meta, latestStoredStock(symbol)));
+    // Serve positive, incomplete bars during the cooldown without persisting
+    // them as full history. A verified range or listing archive still wins.
+    const partial = fallback ? null : daily || chart || miss?.partial;
+    if (!refresh.futuOnly) allTimeMetaMisses.set(symbol, { retryAt: Date.now() + HISTORY_RETRY_MS, partial });
+    return availableHistory(symbol, partial);
   })().finally(() => {
     allTimeMetaInFlight.delete(symbol);
   });
-  allTimeMetaInFlight.set(symbol, task);
-  return task;
+  allTimeMetaInFlight.set(symbol, refresh);
+  return refresh.task;
+}
+
+async function historyForRequest(symbol) {
+  const task = fetchFutuMeta(symbol);
+  if (!allTimeMetaInFlight.has(symbol)) return task;
+  const fallback = availableHistory(symbol);
+  if (!fallback) return task;
+  // The combined provider timeouts can exceed the proxy's read timeout.
+  // Keep the shared refresh running while serving the last usable range.
+  let timer;
+  try {
+    return await Promise.race([task, new Promise(resolve => {
+      timer = setTimeout(resolve, 1500, fallback);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const historyRepairQueued = new Set();
@@ -5394,8 +5451,8 @@ function scheduleInvalidHistoryRepairs(store, constituents) {
     }
     const cached = allTimeCache.get(symbol);
     if (usableHistoryMeta(symbol, cached) && !historyRefreshDue(cached)) continue;
-    if (!allTimeMetaInFlight.has(symbol) &&
-        Date.now() - (allTimeMetaMisses.get(symbol) || 0) >= HISTORY_RETRY_MS) scheduleHistoryRepair(symbol);
+    const retryAt = allTimeMetaMisses.get(symbol)?.retryAt || 0;
+    if (!allTimeMetaInFlight.has(symbol) && Date.now() >= retryAt) scheduleHistoryRepair(symbol);
   }
 }
 
@@ -8127,7 +8184,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     try {
-      const meta = await fetchFutuMeta(symbol);
+      const meta = await historyForRequest(symbol);
       const range = validHistoryRange(round(meta?.high, 3), round(meta?.low, 3));
       sendJson(res, {
         ok: true,

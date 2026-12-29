@@ -60,7 +60,7 @@ function yahooPayload(symbol) {
   };
 }
 
-function mockHistoryFetch(yahooStatus = 200) {
+function mockHistoryFetch(yahooStatus = 200, nasdaqLrcx) {
   global.fetch = async (url) => {
     const href = String(url);
     const symbol = Object.keys(FULL_HISTORY).find((item) => href.includes(item));
@@ -68,6 +68,7 @@ function mockHistoryFetch(yahooStatus = 200) {
       return { ok: false, status: 404, json: async () => ({}) };
     }
     if (href.includes('api.nasdaq.com')) {
+      if (symbol === 'LRCX' && nasdaqLrcx) return nasdaqLrcx();
       if (symbol === 'ASML') {
         return {
           ok: true,
@@ -244,6 +245,123 @@ async function testDisjointHistoryIsNotPersisted() {
   assert.equal(calls, 2); // Failure cooldown, no repeated downloads.
 }
 
+const LRCX_URL = '/api/meta?symbol=LRCX';
+const LRCX_DAILY = {
+  ok: true, ...FULL_HISTORY.LRCX, coverageStart: '1990-08-23', coverageEnd: '2026-12-24'
+};
+
+function setupLrcx(listingDate) {
+  server.__resetAllTimeMetaState();
+  fs.writeFileSync(META_FILE, '{}');
+  const contexts = seedContexts();
+  contexts.sox.store.LRCX.listingDate = listingDate;
+  for (const index of ['ndx', 'ai']) {
+    contexts[index].constituents.push({ symbol: 'LRCX' });
+    contexts[index].store.LRCX = { ...contexts.sox.store.LRCX };
+  }
+  return contexts;
+}
+
+async function testPlaceholderListingDate() {
+  const { sox } = setupLrcx('1970-01-01'); // Also occurs in saved snapshots.
+  server.__indexFeeds.openDReady = async () => true;
+  server.__klinePool.request = async () => LRCX_DAILY;
+  mockHistoryFetch(403);
+  const meta = await request(LRCX_URL);
+  assert.equal(meta.low, 0.067);
+  assert.equal(meta.high, 438.5);
+  assert.equal(meta.source, 'Futu OpenD');
+  assert.equal(meta.coverageStart, LRCX_DAILY.coverageStart);
+  assert.ok(Date.parse(server.__allTimeCache.get('LRCX').upgradeAfter) > Date.now());
+  for (const index of ['sox', 'ndx', 'ai']) {
+    const data = await request('/api/data?index=' + index);
+    const stock = data.stocks.find(item => item.symbol === 'LRCX');
+    assert.equal(stock.historyLow, meta.low, index);
+    assert.equal(stock.historyHigh, meta.high, index);
+  }
+
+  // A good snapshot still takes precedence, even with no usable listing date.
+  Object.assign(sox.store.TSM, {
+    listingDate: '1970-01-01', historyQuoteValid: true, historyLow: 2.813, historyHigh: 487.47
+  });
+  const tsm = await request('/api/meta?symbol=TSM');
+  assert.equal(tsm.low, 2.813);
+  assert.equal(tsm.high, 487.47);
+  assert.equal(tsm.coverageStart, '上市以来');
+}
+
+async function testNasdaqWithoutYahoo() {
+  server.__indexFeeds.openDReady = async () => false;
+  mockHistoryFetch(403, () => ({
+    ok: true, json: async () => ({ data: { chart: [
+      { z: { dateTime: '8/23/1990', high: '0.08', low: '0.0667' } },
+      { z: { dateTime: '12/24/2026', high: '438.5', low: '400' } }
+    ] } })
+  }));
+  for (const date of ['1970-01-01', '1/1/1970', '1984-02-30', 'invalid', undefined]) {
+    setupLrcx(date);
+    const [warmup, meta] = await Promise.all([
+      server.fetchFutuMeta('LRCX', { futuOnly: true }), request(LRCX_URL)
+    ]);
+    assert.equal(warmup.low, meta.low);
+    assert.equal(meta.low, 0.067, date);
+    assert.equal(meta.high, 438.5, date);
+    assert.match(meta.source, /Nasdaq/);
+    assert.equal(meta.coverageStart, '1990-08-23');
+    assert.ok(Date.parse(server.__allTimeCache.get('LRCX').upgradeAfter) > Date.now());
+  }
+}
+
+async function testStoredRangeDuringOutage() {
+  const contexts = setupLrcx('1970-01-01');
+  contexts.ai.store.LRCX.historyLow = 0.067; // Only one index still has the repaired low.
+  server.__indexFeeds.openDReady = async () => false;
+  let calls = 0;
+  mockHistoryFetch(403, () => {
+    calls++;
+    throw new Error('Nasdaq timeout');
+  });
+  const meta = await request(LRCX_URL);
+  assert.equal(meta.high, 438.5);
+  assert.equal(meta.low, 0.067);
+  assert.equal(meta.coverageStart, null);
+  assert.deepEqual(await request(LRCX_URL), meta);
+  assert.equal(calls, 1);
+  assert.equal(server.__allTimeCache.has('LRCX'), false);
+  assert.equal(JSON.parse(fs.readFileSync(META_FILE)).LRCX, undefined);
+
+  // A slow worker must not hold up the response or cancel the shared repair.
+  const now = Date.now;
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const watchdog = setTimeout(finish, 5000, LRCX_DAILY);
+  try {
+    Date.now = () => now() + 11 * 60000;
+    server.__indexFeeds.openDReady = async () => true;
+    server.__klinePool.request = () => pending;
+    assert.deepEqual(await request(LRCX_URL), meta);
+    finish(LRCX_DAILY);
+    assert.equal((await request(LRCX_URL)).coverageStart, LRCX_DAILY.coverageStart);
+  } finally {
+    clearTimeout(watchdog);
+    Date.now = now;
+  }
+}
+
+async function testPartialDailyRangeIsRetryable() {
+  setupLrcx('1984-05-11');
+  server.__indexFeeds.openDReady = async () => true;
+  server.__klinePool.request = async () => LRCX_DAILY;
+  mockHistoryFetch(403);
+  const meta = await request(LRCX_URL);
+  assert.equal(meta.low, 0.067);
+  assert.equal(meta.high, 438.5);
+  assert.equal(meta.coverageStart, LRCX_DAILY.coverageStart);
+  assert.deepEqual(await request(LRCX_URL), meta);
+  assert.equal(server.__allTimeCache.has('LRCX'), false);
+  assert.equal(JSON.parse(fs.readFileSync(META_FILE)).LRCX, undefined);
+}
+
 async function testNegativeSnapshotLowIsRepaired() {
   server.__resetAllTimeMetaState();
   seedContexts();
@@ -273,6 +391,7 @@ function testMergeFutuRejectsNegativeLow() {
       market: 'US',
       lastPrice: 181.6,
       prevClose: 179.05,
+      listingDate: '1970-01-01',
       historyHighPrice: 437.337,
       historyLowPrice: -0.084
     },
@@ -283,6 +402,7 @@ function testMergeFutuRejectsNegativeLow() {
   );
   assert.equal(stock.historyHigh, 437.337);
   assert.equal(stock.historyLow, 0.067);
+  assert.equal(stock.listingDate, undefined);
 
   const poisoned = { symbol: 'ASML' };
   server.mergeFutu(
@@ -353,6 +473,10 @@ async function main() {
     await testAsmlWithoutYahoo();
     await testOpenDAndFallbackExpiry();
     await testDisjointHistoryIsNotPersisted();
+    await testPlaceholderListingDate();
+    await testNasdaqWithoutYahoo();
+    await testStoredRangeDuringOutage();
+    await testPartialDailyRangeIsRetryable();
     console.log('history-low tests passed');
   } finally {
     global.fetch = originalFetch;
