@@ -2740,7 +2740,7 @@ async function fetchSina(list) {
   return parsed;
 }
 
-async function fetchSinaMinute(symbol) {
+async function fetchSinaMinute(symbol, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)) {
   if (marketForSymbol(symbol) !== 'US') return [];
   const url = `https://stock.finance.sina.com.cn/usstock/api/jsonp.php/var%20x=/US_MinKService.getMinK?symbol=${encodeURIComponent(
     symbol.toLowerCase()
@@ -2750,7 +2750,7 @@ async function fetchSinaMinute(symbol) {
       Referer: 'https://finance.sina.com.cn',
       'User-Agent': 'Mozilla/5.0'
     },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    signal
   });
   if (!response.ok) throw new Error(`分钟接口 HTTP ${response.status}`);
   const text = await response.text();
@@ -4614,6 +4614,7 @@ class FutuWorker {
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
       this.start();
+      this.onRestart?.();
     }, delay);
     if (this.restartTimer.unref) this.restartTimer.unref();
   }
@@ -4650,18 +4651,18 @@ class FutuWorker {
     this.pending.clear();
   }
 
-  request(op, params, timeoutMs) {
+  request(op, params, timeoutMs, serial = false) {
     this.start();
     const child = this.child;
-    if (!child || !child.stdin.writable) return Promise.resolve(null);
+    if (!child || child.killed || !child.stdin.writable) return Promise.resolve(null);
     const id = this.nextId++;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
         resolve(null);
         this.timeoutStreak += 1;
-        // 连续超时说明连接已卡住，重启进程后由下次请求重连。
-        if (this.timeoutStreak >= 2) this.kill();
+        // 串行池没有其他在途任务，超时后直接终止仍阻塞在 OpenD 的进程。
+        if (serial || this.timeoutStreak >= 2) this.kill();
       }, timeoutMs);
       this.pending.set(id, { resolve, timer });
       try {
@@ -4694,8 +4695,66 @@ class FutuPool {
   }
 }
 
+// Python 串行处理。把队列留在 Node 端，才能在写入 stdin 前插队或取消。
+class FutuKlinePool extends FutuPool {
+  queue = [];
+  busy = new Set();
+
+  constructor(role, size) {
+    super(role, size);
+    for (const worker of this.workers) worker.onRestart = () => this.drain();
+  }
+
+  request(op, params, timeoutMs, signal) {
+    return new Promise((resolve) => {
+      const job = { op, params, signal, resolve, deadline: Date.now() + timeoutMs };
+      job.cancel = () => {
+        const index = this.queue.indexOf(job);
+        if (index >= 0) this.queue.splice(index, 1);
+        job.cleanup();
+        // null 会触发独立 Python 进程，排队超时不应重试。
+        resolve({ ok: false, error: '富途请求已取消或超时' });
+      };
+      const timer = setTimeout(job.cancel, timeoutMs);
+      job.cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', job.cancel);
+      };
+      if (signal?.aborted || timeoutMs <= 0) return job.cancel();
+      // 只有 /api/kline 的交互请求和刷新带有 signal，同优先级按到达顺序处理。
+      signal?.addEventListener('abort', job.cancel, { once: true });
+      const firstBackground = signal ? this.queue.findIndex(item => !item.signal) : -1;
+      if (firstBackground < 0) this.queue.push(job);
+      else this.queue.splice(firstBackground, 0, job);
+      this.drain();
+    });
+  }
+
+  drain() {
+    for (const worker of this.workers) {
+      if (this.busy.has(worker) || worker.child?.killed || worker.restartTimer) continue;
+      while (this.queue.length) {
+        const job = this.queue.shift();
+        const remaining = job.deadline - Date.now();
+        if (remaining <= 0 || job.signal?.aborted) {
+          job.cancel();
+          continue;
+        }
+        job.cleanup();
+        this.busy.add(worker);
+        worker.request(job.op, job.params, remaining, true).then(job.resolve, () => job.resolve(null))
+          .finally(() => {
+            this.busy.delete(worker);
+            this.drain();
+          });
+        break;
+      }
+    }
+  }
+}
+
 const futuQuotePool = new FutuPool('quote', 1);
-const futuKlinePool = new FutuPool('kline', 2);
+const futuKlinePool = new FutuKlinePool('kline', 2);
 const futuAiMinutePool = new FutuPool('kline', 1);
 const futuHistoryPool = new FutuPool('kline', 2);
 
@@ -5123,7 +5182,8 @@ async function fetchFutuKline(
   period,
   isCurrent,
   timeoutMs = 20000,
-  pool = futuKlinePool
+  pool = futuKlinePool,
+  signal
 ) {
   const message = await pool.request(
     'kline',
@@ -5133,9 +5193,10 @@ async function fetchFutuKline(
       current: Boolean(isCurrent),
       tzOffset: Math.round(etOffsetMinutes(Date.now()))
     },
-    timeoutMs
+    timeoutMs,
+    signal
   );
-  if (message === null) return fetchFutuKlineProcess(symbol, period, isCurrent);
+  if (message === null) return signal ? null : fetchFutuKlineProcess(symbol, period, isCurrent);
   if (message.ok && Array.isArray(message.rows)) return message.rows;
   return null;
 }
@@ -8014,10 +8075,224 @@ function dataPayload(requestedIndex, includeRaw = false) {
 let activeHeavyRequests = 0;
 const MAX_HEAVY_REQUESTS = 6;
 
+const STOCK_KLINE_TIMEOUT_MS = 6000;
+const STOCK_KLINE_PERIODS = { US: ['overnight', 'pre', 'regular', 'post'], HK: ['regular'] };
+const klineInFlight = new Map();
+
+function normalizeStockKline({ stock, market, session, now }, period, rows) {
+  // 各段已经单独校验。全天快照可能只有盘前高低价，不能用它裁掉夜盘。
+  const authoritativeRange = period === 'full' ? null : stock?.[period];
+  const rangeHigh = num(authoritativeRange?.high);
+  const rangeLow = num(authoritativeRange?.low);
+  if (rows.length && rangeHigh && rangeLow && rangeHigh >= rangeLow) {
+    const tolerance = Math.max(0.01, (rangeHigh - rangeLow) * 0.03);
+    const rangedRows = rows.filter((row) => {
+      const close = num(row.close);
+      return !Number.isFinite(close) || (close >= rangeLow - tolerance && close <= rangeHigh + tolerance);
+    });
+    if (rangedRows.length) rows = rangedRows;
+  }
+  const normalizedByTs = new Map();
+  for (const row of rows) {
+    if (!Number.isFinite(row?.close)) continue;
+    const ts = Number.isFinite(row.ts)
+      ? row.ts
+      : parseMarketTimestamp(row.time, market);
+    if (!Number.isFinite(ts)) continue;
+    normalizedByTs.set(ts, { ...row, ts });
+  }
+  const normalizedRows = [...normalizedByTs.values()].sort((a, b) => a.ts - b.ts);
+  const lastTs = normalizedRows[normalizedRows.length - 1]?.ts;
+  const referenceTs = period === session || period === 'full' ? now : lastTs ?? now;
+  const bounds = marketSessionBounds(period, market, referenceTs);
+  return {
+    rows: normalizedRows.filter(row => row.ts >= bounds.start && row.ts <= bounds.end),
+    bounds
+  };
+}
+
+function hasStockKlineCoverage({ market, session, now }, period, result) {
+  const first = result?.rows[0];
+  if (!first) return false;
+  // 04:00 是两段的公共边界，孤立的边界点不能证明有夜盘。
+  if (period === 'overnight') return first.ts < result.bounds.end;
+  if (period === 'full' && market === 'US' && session === 'pre') {
+    return first.ts >= result.bounds.start && first.ts < marketSessionBounds('pre', market, now).start;
+  }
+  return true;
+}
+
+function stockKlineWindows({ market, now }) {
+  const bounds = marketSessionBounds('full', market, now);
+  // 用全天窗口对应的交易日中午定位各段，兼容夜盘跨日、休市和提前收盘。
+  return STOCK_KLINE_PERIODS[market].map(period => ({
+    period, window: marketSessionBounds(period, market, bounds.end - 8 * 3600000)
+  })).filter(({ window }) => window.start <= now);
+}
+
+function localStockKline(context, period, segment) {
+  const { stock, market, symbol } = context;
+  if (period === 'full') {
+    // 超时也只合并本交易日已开始的分段，避免前一日盘后 20:00 被当作夜盘。
+    const rows = stockKlineWindows(context).flatMap(({ period: p, window }) => {
+      const cached = klineCache.get(`${symbol}:${p}`);
+      if (cached?.bounds.end === window.end && hasStockKlineCoverage(context, p, cached)) {
+        return cached.rows;
+      }
+      return localStockKline(context, p, window)?.rows || [];
+    });
+    const result = normalizeStockKline(context, period, rows);
+    return hasStockKlineCoverage(context, period, result)
+      ? { ...result, stale: true, partial: true } : null;
+  }
+  // 换日后，上一晚的分钟线可能已移入 minuteHistory。
+  const points = segment
+    ? collectStockMinutePoints(stock, period, segment.start, segment.end)
+        .filter(point => point.timestamp >= segment.start && point.timestamp <= segment.end)
+    : unpackMinuteSeries(stock?.minutes?.[period]);
+  const rows = points.map(point => ({
+    time: point.time || formatMarketTimestamp(point.timestamp, market),
+    ts: point.timestamp,
+    open: point.price,
+    high: point.price,
+    low: point.price,
+    close: point.price,
+    volume: null
+  }));
+  const result = normalizeStockKline(context, period, rows);
+  return hasStockKlineCoverage(context, period, result) ? { ...result, stale: true } : null;
+}
+
+async function fetchStockKline(context, period, signal, deadline, segment) {
+  const { symbol, market, session } = context;
+  if (period === 'full') {
+    const chunks = await Promise.all(stockKlineWindows(context).map(({ period: p, window }) =>
+      readStockKline(context, p, signal, window)
+    ));
+    const result = normalizeStockKline(context, period, chunks.flatMap(part => part?.rows || []));
+    if (chunks.some(part => part === null || part?.stale)) result.partial = true;
+    if (chunks.some(part => part?.stale)) result.stale = true;
+    return result;
+  }
+
+  let rows = [];
+  // 独立盘中请求优先走新浪，全天的各段沿用富途数据源。
+  if (!segment && period === 'regular' && market === 'US') {
+    // 给富途留出剩余预算。整体任务取消时也立即中止新浪请求。
+    const sina = new AbortController();
+    const abort = () => sina.abort();
+    const timer = setTimeout(abort, 2000);
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      rows = await fetchSinaMinute(symbol, sina.signal).catch(() => []);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+    }
+    const lastDate = rows.at(-1)?.time?.slice(0, 10);
+    if (lastDate) rows = rows.filter(row => String(row.time).startsWith(lastDate));
+  }
+  if (!rows.length && !signal.aborted) {
+    context.openDReady ??= indexFeeds.openDReady();
+    if ((await context.openDReady) && !signal.aborted) {
+      rows = await fetchFutuKline(
+        symbol, period, period === session, deadline - Date.now(), futuKlinePool, signal
+      );
+    }
+  }
+  return rows?.length ? normalizeStockKline(context, period, rows) : null;
+}
+
+function saveStockMinutes(stock, period, rows) {
+  const basePrice = num(stock.prevClose);
+  stock.minutes ??= { pre: [], regular: [], post: [], overnight: [] };
+  stock.minutes[period] = compactMinuteSeries(
+    rows.map(row => ({
+      timestamp: row.ts,
+      price: row.close,
+      changePct: pct(basePrice, row.close)
+    })),
+    period
+  );
+  persistMinuteSnapshots();
+}
+
+function startStockKline(context, period, key, segment) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const flight = { controller, waiters: 0 };
+  const deadline = Date.now() + STOCK_KLINE_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), STOCK_KLINE_TIMEOUT_MS);
+  const cancelled = new Promise(resolve => signal.addEventListener('abort', () => resolve(null)));
+  if (!segment) activeHeavyRequests++;
+  klineInFlight.set(key, flight);
+  flight.promise = Promise.race([
+    fetchStockKline(context, period, signal, deadline, segment),
+    cancelled
+  ]).then(result => {
+    if (signal.aborted || !hasStockKlineCoverage(context, period, result)) return null;
+    if (!result.partial && !result.stale && (!segment || result.bounds.end === segment.end)) {
+      rememberBoundedCache(klineCache, key, {
+        ...result, timestamp: Date.now(), session: context.session
+      }, 240);
+      if (!segment && period !== 'full' && context.stock) {
+        saveStockMinutes(context.stock, period, result.rows);
+      }
+    }
+    return result;
+  }).catch(() => null).finally(() => {
+    clearTimeout(timer);
+    klineInFlight.delete(key);
+    if (!segment) activeHeavyRequests--;
+  });
+  return flight;
+}
+
+async function readStockKline(context, period, client, segment) {
+  const { symbol, session, market, now } = context;
+  const key = `${symbol}:${period}`;
+  const cached = klineCache.get(key);
+  const live = period === session || period === 'full';
+  const window = segment || (live && marketSessionBounds(period, market, now));
+  const usable = hasStockKlineCoverage(context, period, cached) &&
+    (!window || cached.bounds.end === window.end);
+  // 收盘前的最后一次缓存可能缺最后几根线，跨时段后先刷新再用长 TTL。
+  const transitioned = cached && cached.session !== session &&
+    (period === 'full' || cached.session === period);
+  if (usable && !transitioned && now - cached.timestamp < (live ? 12000 : 300000)) {
+    return { rows: cached.rows, bounds: cached.bounds };
+  }
+  const stale = usable && { rows: cached.rows, bounds: cached.bounds, stale: true };
+  let flight = klineInFlight.get(key);
+  if (!flight) {
+    if (!segment && activeHeavyRequests >= MAX_HEAVY_REQUESTS) {
+      return stale || localStockKline(context, period);
+    }
+    flight = startStockKline(context, period, key, segment);
+  }
+  // 旧数据立即响应，后台刷新独立于 HTTP 连接。全天合成则等待分段刷新。
+  if (stale && !segment) {
+    flight.background = true;
+    return stale;
+  }
+  flight.waiters++;
+  const leave = () => {
+    if (--flight.waiters === 0 && !flight.background) flight.controller.abort();
+  };
+  client.addEventListener('abort', leave, { once: true });
+  try {
+    const result = await flight.promise;
+    // 提前收盘日前一晚仍可能从 20:00 开始，按结束点匹配分段所属交易日。
+    if (result && (!segment || result.bounds.end === segment.end)) return result;
+    return stale || localStockKline(context, period, segment);
+  } finally {
+    client.removeEventListener('abort', leave);
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
-  const heavyRequest =
-    url.pathname === '/api/index-kline' || url.pathname === '/api/kline';
+  const heavyRequest = url.pathname === '/api/index-kline';
   if (heavyRequest && activeHeavyRequests >= MAX_HEAVY_REQUESTS) {
     sendJson(res, { ok: false, error: '行情服务繁忙，请稍后重试' }, 503);
     return;
@@ -8050,11 +8325,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     try {
-      const currentSession = getSession(getEtParts(new Date()));
+      const now = Date.now();
+      const currentSession = getSession(getEtParts(new Date(now)));
       const sourceMarket = marketForSymbol(symbol);
       const marketCurrentSession =
         sourceMarket === 'HK'
-          ? isHongKongMarketOpen()
+          ? isHongKongMarketOpen(now)
             ? 'regular'
             : 'closed'
           : currentSession;
@@ -8071,128 +8347,27 @@ const server = http.createServer(async (req, res) => {
         });
         return;
       }
-      const cacheKey = `${symbol}:${period}`;
-      const cacheTtl =
-        period === marketCurrentSession || period === 'full' ? 5000 : 300000;
-      const cached = klineCache.get(cacheKey);
-      if (cached && Date.now() - cached.timestamp < cacheTtl) {
-        sendJson(res, {
-          ok: true,
-          symbol,
-          market: sourceMarket,
-          timezone: sourceMarket === 'HK' ? 'Asia/Hong_Kong' : 'America/New_York',
-          rows: cached.rows,
-          bounds: cached.bounds
-        });
-        return;
-      }
       const sourceContext =
         Object.values(contexts).find((item) =>
           item.constituents.some((constituent) => constituent.symbol === symbol)
         ) || contexts[requestedIndex];
-      const minutePeriods = ['overnight', 'pre', 'regular', 'post'];
-      const series =
-        period === 'full'
-          ? minutePeriods.flatMap(
-              (sessionPeriod) =>
-                unpackMinuteSeries(sourceContext.store[symbol]?.minutes?.[sessionPeriod])
-            )
-          : unpackMinuteSeries(sourceContext.store[symbol]?.minutes?.[period]);
-      let rows = [];
-      // 盘中分时优先走新浪接口（约 0.5s），富途 Python 进程每次要 2s 以上启动时间。
-      if (period === 'regular' && sourceMarket === 'US') {
-        rows = await fetchSinaMinute(symbol).catch(() => []);
-        const lastDate = rows[rows.length - 1]?.time?.slice(0, 10);
-        if (lastDate) rows = rows.filter((row) => String(row.time).startsWith(lastDate));
-      }
-      if (!rows.length && (await isOpenDListening())) {
-        if (period === 'full') {
-          const futuPeriods = sourceMarket === 'HK' ? ['regular'] : minutePeriods;
-          const chunks = await Promise.all(
-            futuPeriods.map((sessionPeriod) =>
-              fetchFutuKline(
-                symbol,
-                sessionPeriod,
-                sessionPeriod === marketCurrentSession
-              ).catch(() => [])
-            )
-          );
-          rows = chunks.flat().filter(Boolean);
-        } else {
-          rows = (await fetchFutuKline(symbol, period, period === marketCurrentSession)) || [];
-        }
-      }
-      if (!rows.length) {
-        rows = series.map((point) => ({
-          time: point.time || formatMarketTimestamp(point.timestamp, sourceMarket),
-          ts: point.timestamp,
-          open: point.price,
-          high: point.price,
-          low: point.price,
-          close: point.price,
-          volume: null
-        }));
-      }
-      const authoritativeRange = sourceContext.store[symbol]?.[period];
-      const rangeHigh = num(authoritativeRange?.high);
-      const rangeLow = num(authoritativeRange?.low);
-      if (rows.length && rangeHigh && rangeLow && rangeHigh >= rangeLow) {
-        const tolerance = Math.max(0.01, (rangeHigh - rangeLow) * 0.03);
-        const rangedRows = rows.filter((row) => {
-          const close = num(row.close);
-          return !Number.isFinite(close) || (close >= rangeLow - tolerance && close <= rangeHigh + tolerance);
-        });
-        if (rangedRows.length) rows = rangedRows;
-      }
-      const normalizedByTs = new Map();
-      for (const row of rows) {
-        const ts = Number.isFinite(row.ts)
-          ? row.ts
-          : parseMarketTimestamp(row.time, sourceMarket);
-        if (!Number.isFinite(ts)) continue;
-        normalizedByTs.set(ts, { ...row, ts });
-      }
-      const normalizedRows = [...normalizedByTs.values()].sort((a, b) => a.ts - b.ts);
-      const lastTs = normalizedRows[normalizedRows.length - 1]?.ts;
-      const referenceTs =
-        period === marketCurrentSession || period === 'full'
-          ? Date.now()
-          : Number.isFinite(lastTs)
-            ? lastTs
-            : Date.now();
-      const bounds = marketSessionBounds(period, sourceMarket, referenceTs);
-      const normalized = normalizedRows.filter(
-        (row) => row.ts >= bounds.start && row.ts <= bounds.end
-      );
-      if (normalized.length) {
-        rememberBoundedCache(klineCache, cacheKey, { timestamp: Date.now(), rows: normalized, bounds }, 240);
-        const stock = sourceContext.store[symbol];
-        if (stock && period !== 'full') {
-          const basePrice = num(stock.prevClose);
-          stock.minutes = stock.minutes || {
-            pre: [],
-            regular: [],
-            post: [],
-            overnight: []
-          };
-          stock.minutes[period] = compactMinuteSeries(
-            normalized.map((row) => ({
-              timestamp: row.ts,
-              price: row.close,
-              changePct: pct(basePrice, row.close)
-            })),
-            period
-          );
-          persistMinuteSnapshots();
-        }
+      const client = new AbortController();
+      res.once('close', () => client.abort());
+      const result = await readStockKline({
+        symbol, market: sourceMarket, now, session: marketCurrentSession,
+        stock: sourceContext.store[symbol]
+      }, period, client.signal);
+      if (client.signal.aborted) return;
+      if (!result) {
+        sendJson(res, { ok: false, error: '分时数据暂不可用，请稍后重试' }, 503);
+        return;
       }
       sendJson(res, {
         ok: true,
         symbol,
         market: sourceMarket,
         timezone: sourceMarket === 'HK' ? 'Asia/Hong_Kong' : 'America/New_York',
-        rows: normalized,
-        bounds
+        ...result
       });
     } catch (err) {
       sendJson(res, { ok: false, error: err.message }, 500);
