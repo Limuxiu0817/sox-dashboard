@@ -1894,10 +1894,12 @@ function sanitizeStoredHistory(stock) {
   return stock;
 }
 
-function stockPriceRanges(stock) {
+function stockPriceRanges(stock, symbol) {
+  const history = symbol && !historyQuoteRange(symbol, stock)
+    ? restoredHistory(symbol, stock) : null;
   return {
-    historyHigh: positivePrice(round(stock.historyHigh, 3)),
-    historyLow: positivePrice(round(stock.historyLow, 3)),
+    historyHigh: history?.high ?? positivePrice(round(stock.historyHigh, 3)),
+    historyLow: history?.low ?? positivePrice(round(stock.historyLow, 3)),
     week52High: positivePrice(stock.week52High),
     week52Low: positivePrice(stock.week52Low)
   };
@@ -2502,6 +2504,8 @@ function mergeFutu(stock, row, session, etLabel, list, now) {
   stock.tradeDate = tradeDate;
   stock.prevClose = round(sessionBase, 3);
   if (marketCap) stock.marketCap = round(marketCap, 0);
+  const listingDate = historyDate(row.listingDate);
+  if (listingDate) stock.listingDate = listingDate;
   if (positivePrice(historyHigh)) stock.historyHigh = round(historyHigh, 3);
   if (positivePrice(historyLow)) {
     stock.historyLow = round(historyLow, 3);
@@ -4889,8 +4893,66 @@ function fetchFutuKlineProcess(symbol, period, isCurrent) {
 const allTimeCache = new Map();
 const allTimeMetaInFlight = new Map();
 const allTimeMetaMisses = new Map();
+const HISTORY_RECHECK_MS = 7 * 86400000;
+const HISTORY_RETRY_MS = 10 * 60000;
 const klineCache = new Map();
 let allTimeCacheLoaded = false;
+
+// Each period contains raw daily extrema on one share basis. A split affects
+// earlier periods only. Keep the aggregate rather than daily bars in memory.
+const listingHistory = new Map();
+for (const [symbol, { periods, coverageEnd }] of Object.entries(require('./listing-history.json'))) {
+  let high = 0;
+  let low = Infinity;
+  for (const period of periods) {
+    const [issued, previous] = period.shares;
+    high = Math.max(period.high, high * previous / issued);
+    low = Math.min(period.low, low * previous / issued);
+  }
+  listingHistory.set(symbol, {
+    high: round(high, 3), low: round(low, 3), source: '拆合股日线档案',
+    coverageStart: periods[0].start, coverageEnd
+  });
+}
+
+function historyDate(value) {
+  if (typeof value !== 'string') return null;
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value);
+  const date = us ? `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}` : value;
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) ? date : null;
+}
+
+function usableHistoryMeta(symbol, meta) {
+  if (!validHistoryRange(meta?.high, meta?.low)) return false;
+  const archive = listingHistory.get(symbol);
+  if (archive && round(meta.low, 3) > archive.low) return false;
+  if (!archive && meta.source === 'Futu OpenD' && meta.coverageStart === '上市以来') return true;
+  const listing = archive?.coverageStart || latestStoredStock(symbol)?.listingDate;
+  if (!listing) return true; // Unverified fallbacks still expire via upgradeAfter.
+  const start = historyDate(meta.coverageStart);
+  const end = historyDate(meta.coverageEnd);
+  return Boolean(start && start <= listing && end && end >= (archive?.coverageEnd || listing));
+}
+
+function historyRefreshDue(meta) {
+  if (meta?.source === 'Futu OpenD' && meta.coverageStart === '上市以来') return false;
+  const upgradeAt = Date.parse(meta?.upgradeAfter || '');
+  return !Number.isFinite(upgradeAt) || Date.now() >= upgradeAt;
+}
+
+function completeHistory(symbol, meta) {
+  if (!meta) return null;
+  if (usableHistoryMeta(symbol, meta)) return meta;
+  const archive = listingHistory.get(symbol);
+  const start = historyDate(meta?.coverageStart);
+  const end = historyDate(meta?.coverageEnd);
+  // Never label two disjoint histories as continuous listing coverage.
+  if (!archive || !start || start > archive.coverageEnd || !end || end < archive.coverageEnd) return null;
+  return {
+    ...mergeHistoryMeta(archive, meta),
+    source: `${archive.source} + ${meta.source}`
+  };
+}
 
 function rememberBoundedCache(map, key, value, maxEntries) {
   if (map.has(key)) map.delete(key);
@@ -4938,7 +5000,7 @@ function loadAllTimeMetaCache() {
     let droppedInvalid = false;
     for (const [symbol, meta] of Object.entries(parsed || {})) {
       const range = validHistoryRange(round(meta?.high, 3), round(meta?.low, 3));
-      if (!range) {
+      if (!range || !usableHistoryMeta(symbol, meta)) {
         droppedInvalid = true;
         continue;
       }
@@ -4949,11 +5011,7 @@ function loadAllTimeMetaCache() {
         coverageStart: meta.coverageStart || null,
         coverageEnd: meta.coverageEnd || null,
         updatedAt: meta.updatedAt || null,
-        upgradeAfter:
-          meta.upgradeAfter ||
-          (meta.source === 'Futu OpenD'
-            ? null
-            : new Date(Date.now() + 7 * 86400000).toISOString())
+        upgradeAfter: meta.upgradeAfter || null
       });
     }
     if (droppedInvalid) persistAllTimeMetaCache();
@@ -4967,7 +5025,7 @@ function persistAllTimeMetaCache() {
     ensureDirs();
     const payload = Object.fromEntries(
       [...allTimeCache.entries()]
-        .filter(([, meta]) => validHistoryRange(meta?.high, meta?.low))
+        .filter(([symbol, meta]) => usableHistoryMeta(symbol, meta))
         .sort(([a], [b]) => a.localeCompare(b))
     );
     const tempFile = `${ALL_TIME_META_FILE}.tmp`;
@@ -5001,7 +5059,7 @@ function applyHistoryRangeToStores(symbol, high, low) {
 
 function rememberAllTimeMeta(symbol, meta) {
   const range = validHistoryRange(round(meta?.high, 3), round(meta?.low, 3));
-  if (!range) return null;
+  if (!range || !usableHistoryMeta(symbol, meta)) return null;
   const normalized = {
     high: range.high,
     low: range.low,
@@ -5010,9 +5068,9 @@ function rememberAllTimeMeta(symbol, meta) {
     coverageEnd: meta.coverageEnd || null,
     updatedAt: new Date().toISOString(),
     upgradeAfter:
-      meta.source === 'Futu OpenD'
+      meta.source === 'Futu OpenD' && meta.coverageStart === '上市以来'
         ? null
-        : new Date(Date.now() + 7 * 86400000).toISOString()
+        : new Date(Date.now() + HISTORY_RECHECK_MS).toISOString()
   };
   allTimeCache.set(symbol, normalized);
   allTimeMetaMisses.delete(symbol);
@@ -5069,11 +5127,7 @@ function fetchFutuMetaProcess(symbol) {
           const jsonText =
             jsonStart >= 0 && jsonEnd > jsonStart ? stdout.slice(jsonStart, jsonEnd + 1) : stdout;
           const parsed = JSON.parse(jsonText);
-          if (parsed && parsed.ok && validHistoryRange(parsed.high, parsed.low)) {
-            resolve({ high: parsed.high, low: parsed.low });
-          } else {
-            resolve(null);
-          }
+          resolve(parsed);
         } catch (parseError) {
           console.error('解析富途历史高低失败。', parseError.message, String(stderr).slice(0, 300));
           resolve(null);
@@ -5109,16 +5163,16 @@ async function fetchNasdaqChartMeta(symbol) {
     const point = row?.z || {};
     const highValue = parseMarketNumber(point.high);
     const lowValue = parseMarketNumber(point.low);
-    const date = point.dateTime || null;
+    const date = historyDate(point.dateTime);
     if (Number.isFinite(highValue) && highValue > 0) {
       high = high === null ? highValue : Math.max(high, highValue);
     }
     if (Number.isFinite(lowValue) && lowValue > 0) {
       low = low === null ? lowValue : Math.min(low, lowValue);
     }
-    if (date) {
-      if (!coverageStart) coverageStart = date;
-      coverageEnd = date;
+    if (date && lowValue > 0) {
+      if (!coverageStart || date < coverageStart) coverageStart = date;
+      if (!coverageEnd || date > coverageEnd) coverageEnd = date;
     }
   }
   const range = validHistoryRange(high, low);
@@ -5168,10 +5222,10 @@ async function fetchYahooChartMeta(symbol) {
     if (Number.isFinite(lowValue) && lowValue > 0) {
       low = low === null ? lowValue : Math.min(low, lowValue);
     }
-    if (Number.isFinite(ts)) {
+    if (Number.isFinite(ts) && ts > 0 && lowValue > 0) {
       const date = new Date(ts * 1000).toISOString().slice(0, 10);
-      if (!coverageStart) coverageStart = date;
-      coverageEnd = date;
+      if (!coverageStart || date < coverageStart) coverageStart = date;
+      if (!coverageEnd || date > coverageEnd) coverageEnd = date;
     }
   }
   const range = validHistoryRange(high, low);
@@ -5190,15 +5244,17 @@ function mergeHistoryMeta(primary, secondary) {
   const right = secondary && validHistoryRange(secondary.high, secondary.low) ? secondary : null;
   if (!left) return right;
   if (!right) return left;
-  const leftStart = Date.parse(left.coverageStart || '') || Infinity;
-  const rightStart = Date.parse(right.coverageStart || '') || Infinity;
-  const earlier = leftStart <= rightStart ? left : right;
+  const leftStart = historyDate(left.coverageStart);
+  const rightStart = historyDate(right.coverageStart);
+  const earlier = rightStart && (!leftStart || rightStart < leftStart) ? right : left;
+  const leftEnd = historyDate(left.coverageEnd);
+  const rightEnd = historyDate(right.coverageEnd);
   return {
     high: Math.max(left.high, right.high),
     low: Math.min(left.low, right.low),
     source: earlier.source,
-    coverageStart: earlier.coverageStart || left.coverageStart || right.coverageStart,
-    coverageEnd: right.coverageEnd || left.coverageEnd
+    coverageStart: earlier.coverageStart,
+    coverageEnd: rightEnd && (!leftEnd || rightEnd > leftEnd) ? rightEnd : leftEnd
   };
 }
 
@@ -5216,104 +5272,86 @@ async function fetchFullHistoryMeta(symbol) {
   } catch (err) {
     console.error(`读取 ${symbol} Yahoo 历史高低失败。`, err.message);
   }
-  return mergeHistoryMeta(nasdaq, yahoo);
+  return completeHistory(symbol, mergeHistoryMeta(nasdaq, yahoo));
 }
 
 async function fetchFutuMetaUncached(symbol) {
-  const message = await futuKlinePool.request('meta', { symbol }, 25000);
-  let meta = null;
-  if (message === null) {
-    meta = await fetchFutuMetaProcess(symbol);
-    if (meta) meta.source = 'Futu OpenD';
-  } else if (message.ok && validHistoryRange(message.high, message.low)) {
-    meta = { high: message.high, low: message.low, source: 'Futu OpenD' };
+  if (!(await indexFeeds.openDReady())) return null;
+  const message = await futuKlinePool.request('meta', { symbol }, 25000) ??
+    await fetchFutuMetaProcess(symbol);
+  if (!message?.ok || !validHistoryRange(message.high, message.low)) {
+    console.error(`读取 ${symbol} 富途历史高低失败。`, message?.error || '无有效日线');
+    return null;
   }
-  return meta;
+  const { high, low, coverageStart, coverageEnd } = message;
+  return completeHistory(symbol, { high, low, coverageStart, coverageEnd, source: 'Futu OpenD' });
 }
 
-function usableCachedMeta(cached) {
-  return Boolean(cached && validHistoryRange(cached.high, cached.low));
+function historyQuoteRange(symbol, stock) {
+  return !listingHistory.has(symbol) && stock?.historyQuoteValid &&
+    validHistoryRange(stock.historyHigh, stock.historyLow);
+}
+
+function historyWithLatestHigh(meta, stock) {
+  if (!meta) return null;
+  const live = positivePrice(stock?.full?.price) || positivePrice(stock?.regular?.price);
+  const high = Math.max(meta.high, positivePrice(stock?.historyHigh) || 0, live || 0);
+  return { ...meta, high: round(high, 3) };
+}
+
+// A snapshot file can still contain a positive fallback low after the metadata
+// cache was invalidated. Restore verified history before the first quote refresh.
+function restoredHistory(symbol, stock) {
+  const cached = allTimeCache.get(symbol);
+  const history = usableHistoryMeta(symbol, cached) ? cached : listingHistory.get(symbol);
+  return historyWithLatestHigh(history, stock);
 }
 
 async function fetchFutuMeta(symbol, { futuOnly = false } = {}) {
   loadAllTimeMetaCache();
   let cached = allTimeCache.get(symbol);
-  if (cached && !usableCachedMeta(cached)) {
+  if (cached && !usableHistoryMeta(symbol, cached)) {
     allTimeCache.delete(symbol);
     persistAllTimeMetaCache();
     cached = null;
   }
-  const storedStock = latestStoredStock(symbol);
-  const livePrice = Number(storedStock?.full?.price ?? storedStock?.regular?.price);
-  const snapshotHigh = positivePrice(Number(storedStock?.historyHigh));
-  const snapshotLow = positivePrice(Number(storedStock?.historyLow));
-  const quoteRangeValid = Boolean(storedStock?.historyQuoteValid && snapshotHigh && snapshotLow);
-  if (quoteRangeValid) {
-    const high = Number.isFinite(livePrice) ? Math.max(snapshotHigh, livePrice) : snapshotHigh;
-    const changed =
-      !cached ||
-      cached.source !== 'Futu OpenD' ||
-      Math.abs(cached.high - high) > 0.0001 ||
-      Math.abs(cached.low - snapshotLow) > 0.0001;
-    if (changed) {
+  const stock = latestStoredStock(symbol);
+  const quote = historyQuoteRange(symbol, stock);
+  if (quote) {
+    const { high, low } = historyWithLatestHigh(quote, stock);
+    if (cached?.source !== 'Futu OpenD' || cached.coverageStart !== '上市以来' ||
+        cached.high !== high || cached.low !== low) {
       return rememberAllTimeMeta(symbol, {
-        high,
-        low: snapshotLow,
-        source: 'Futu OpenD',
-        coverageStart: '上市以来',
-        coverageEnd: etDateString(Date.now())
+        high, low, source: 'Futu OpenD', coverageStart: '上市以来', coverageEnd: etDateString(Date.now())
       });
     }
-    applyHistoryRangeToStores(symbol, high, snapshotLow);
   }
-  if (cached && Number.isFinite(livePrice) && livePrice > cached.high) {
-    cached.high = livePrice;
-    cached.updatedAt = new Date().toISOString();
-    persistAllTimeMetaCache();
-    applyHistoryRangeToStores(symbol, cached.high, cached.low);
-  }
-  if (cached && quoteRangeValid) {
-    const upgradeAt = Date.parse(cached.upgradeAfter || '');
-    if (cached.source === 'Futu OpenD' || !Number.isFinite(upgradeAt) || Date.now() < upgradeAt) {
-      applyHistoryRangeToStores(symbol, cached.high, cached.low);
-      return cached;
+  const fallback = historyWithLatestHigh(cached || listingHistory.get(symbol), stock);
+  if (fallback) {
+    applyHistoryRangeToStores(symbol, fallback.high, fallback.low);
+    if (cached && fallback.high > cached.high) {
+      cached.high = fallback.high;
+      cached.updatedAt = new Date().toISOString();
+      persistAllTimeMetaCache();
     }
-  } else if (cached && usableCachedMeta(cached) && !quoteRangeValid) {
-    const high = Math.max(cached.high, snapshotHigh || 0, Number.isFinite(livePrice) ? livePrice : 0);
-    applyHistoryRangeToStores(symbol, high, cached.low);
-    return { ...cached, high };
   }
-  const missedAt = allTimeMetaMisses.get(symbol) || 0;
-  if (Date.now() - missedAt < 10 * 60 * 1000) return usableCachedMeta(cached) ? cached : null;
+  if (cached && !historyRefreshDue(cached)) return cached;
+  const missedAt = allTimeMetaMisses.get(symbol);
+  if (missedAt && Date.now() - missedAt < HISTORY_RETRY_MS) return fallback;
   if (allTimeMetaInFlight.has(symbol)) return allTimeMetaInFlight.get(symbol);
   const task = (async () => {
-    const snapshotLowInvalid = Boolean(storedStock) && !quoteRangeValid;
-    let meta = null;
-    if (!snapshotLowInvalid) {
-      meta = await fetchFutuMetaUncached(symbol);
+    // A missing/negative snapshot low is precisely when we need daily bars.
+    let meta = await fetchFutuMetaUncached(symbol);
+    if (!meta && !futuOnly) meta = await fetchFullHistoryMeta(symbol);
+    // A provider outage must not replace a previously longer history with
+    // a shorter chart, even if the snapshot lacks an explicit listing date.
+    const previousStart = historyDate(cached?.coverageStart);
+    const nextStart = historyDate(meta?.coverageStart);
+    if (!meta || (previousStart && (!nextStart || nextStart > previousStart))) {
+      if (!futuOnly) allTimeMetaMisses.set(symbol, Date.now());
+      return fallback;
     }
-    if (!meta && cached && quoteRangeValid) {
-      cached.upgradeAfter = new Date(Date.now() + 7 * 86400000).toISOString();
-      persistAllTimeMetaCache();
-      applyHistoryRangeToStores(symbol, cached.high, cached.low);
-      return cached;
-    }
-    if (!meta && futuOnly) {
-      if (snapshotLowInvalid) meta = await fetchFutuMetaUncached(symbol);
-      if (!meta) return usableCachedMeta(cached) ? cached : null;
-    }
-    if (!meta) {
-      meta = await fetchFullHistoryMeta(symbol);
-    }
-    if (!meta) {
-      allTimeMetaMisses.set(symbol, Date.now());
-      return usableCachedMeta(cached) ? cached : null;
-    }
-    if (snapshotHigh) meta = { ...meta, high: Math.max(meta.high, snapshotHigh) };
-    if (Number.isFinite(livePrice) && livePrice > 0) {
-      meta = { ...meta, high: Math.max(meta.high, livePrice) };
-    }
-    return rememberAllTimeMeta(symbol, meta);
+    return rememberAllTimeMeta(symbol, historyWithLatestHigh(meta, latestStoredStock(symbol)));
   })().finally(() => {
     allTimeMetaInFlight.delete(symbol);
   });
@@ -5346,12 +5384,18 @@ function scheduleHistoryRepair(symbol) {
 }
 
 function scheduleInvalidHistoryRepairs(store, constituents) {
-  for (const item of constituents || []) {
-    const stock = store?.[item.symbol];
-    if (!stock) continue;
-    if (!positivePrice(stock.historyHigh) || !positivePrice(stock.historyLow)) {
-      scheduleHistoryRepair(item.symbol);
+  for (const { symbol } of constituents || []) {
+    const stock = store?.[symbol];
+    if (!stock || historyQuoteRange(symbol, stock)) continue;
+    const history = restoredHistory(symbol, stock);
+    if (history) {
+      stock.historyHigh = history.high;
+      stock.historyLow = history.low;
     }
+    const cached = allTimeCache.get(symbol);
+    if (usableHistoryMeta(symbol, cached) && !historyRefreshDue(cached)) continue;
+    if (!allTimeMetaInFlight.has(symbol) &&
+        Date.now() - (allTimeMetaMisses.get(symbol) || 0) >= HISTORY_RETRY_MS) scheduleHistoryRepair(symbol);
   }
 }
 
@@ -5573,9 +5617,9 @@ async function refreshDataInner(indexKey) {
     totalStocks: constituents.length
   };
   ctx.status = status;
+  scheduleInvalidHistoryRepairs(store, constituents);
   persistStore(def.snapshotFile, store);
   persistMinuteSnapshots();
-  scheduleInvalidHistoryRepairs(store, constituents);
 }
 
 function buildAiSectorOverview(period) {
@@ -7834,7 +7878,7 @@ function dataPayload(requestedIndex, includeRaw = false) {
         marketCapCurrency:
           raw.marketCapCurrency || (marketForSymbol(item.symbol) === 'HK' ? 'HKD' : 'USD'),
         market: raw.market || marketForSymbol(item.symbol),
-        ...stockPriceRanges(raw),
+        ...stockPriceRanges(raw, item.symbol),
         regular: raw.regular || sessionValue(),
         pre: raw.pre || sessionValue(),
         post: raw.post || sessionValue(),

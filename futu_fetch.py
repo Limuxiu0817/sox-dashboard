@@ -97,6 +97,7 @@ def main():
                     "overnightLowPrice": to_float(row.get("overnight_low_price")),
                     "historyHighPrice": to_float(row.get("highest_history_price")),
                     "historyLowPrice": to_float(row.get("lowest_history_price")),
+                    "listingDate": str(row.get("listing_date") or "")[:10],
                     "updateTime": str(row.get("update_time", "")),
                 }
             )

@@ -60,6 +60,14 @@
 
 运行 `node test/index-constituents.js` 检查调仓、快照恢复与异常响应，运行 `node test/etf-holdings.js` 检查仅有名单时的同步、ETF 解析及调仓补齐，运行 `node test/weight-column.js` 检查四个榜单的接口、格式和排序。运行 `node test/index-weights.js` 可检查权重、缓存、接口和历史跟踪误差。回放使用仓库内 2026-11-27 的分钟数据，仅用前一交易日指数收盘作基准，无目标日收盘校准。对相同股票和分钟比较等权、加权曲线与指数分时的平均绝对误差。样本只覆盖该日的一小段盘中行情。
 
+## 个股上市以来高低价
+
+富途快照高低有效时沿用原口径。快照无效时先查 OpenD 日 K，再尝试 Nasdaq 和 Yahoo。日 K 会带回实际覆盖日期。已知上市日期时，起点过晚的历史必须先补齐才能写入 `data/all_time_meta.json`。图表及日 K 缓存每 7 天重新检查，失败后等 10 分钟再试。启动及请求时均检查旧缓存，无需手动删除快照。
+
+ASML 使用美元日内高低价，只调整拆合股。`listing-history.json` 汇总了 [1995-03-15 至 2021-07-19 的 6,633 根未复权日 K](https://github.com/josadark/django_bcoin/blob/acc3cf77c443a9532f8dbf440dc37a5c5c042085/static/images/Crypto/ASML.csv)。按 [拆合股记录](https://github.com/brandonchandler26/dmwp-research/blob/4362f2c1249ec6e9a173046bae5605d3f3d76f84/data/actions/ASML.json) 的生效日分段，核对 [2007、2012 年合股比例](https://github.com/jeffrey82221/twstock_api/blob/799c47dbad3d387a4886f70cf907609611685f94/app/us_price_events.csv)。每段从 `start` 当天到下一段开始前，记录 `Low` 最小值及日期、`High` 最大值和交易日数。`shares` 是当日生效的 [新股数, 旧股数]，只换算此前的价格。上市日最低价为 `19.50 / (2 × 2 × 3 × 8/9 × 77/100) ≈ 2.374188`。只看 2007-10-01 以来会得到 2008-11-20 的 `12.64 / 0.77 ≈ 16.416`。
+
+线上只读取分段汇总。OpenD 返回的日 K 不全或不可用时，可用与归档重叠的行情补齐近期数据。只有归档时保留实际截止日期，并继续重试。若再发生拆合股，需按上述方法更新归档及比例，保证外部图表回退也使用新的股本口径。运行 `node test/history-low.js` 和富途虚拟环境中的 `python -m unittest test.futu_history_range` 检查。
+
 ## 网站端指数分时和日收盘价
 
 网站按美东交易日检查盘中分时。相邻五分钟内的价格跳变上限为 NDX 3.5%、SOX 5.5%，按最长连续片段向两端清洗。对昨收或已知收盘价的偏离上限分别为 8%、14%。东方财富回退数据还要核对交易日期、更新时间和独立的指数价位。旧的 `data/index_trend_snapshots.json.gz` 在加载和保存时都会清洗，无需删除快照。遇到异常开盘点时从首个可信分钟开始展示。

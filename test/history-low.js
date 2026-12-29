@@ -18,6 +18,12 @@ const FULL_HISTORY = {
   TSM: { high: 487.47, low: 2.8429 }
 };
 
+const TRUNCATED = {
+  high: 1999.96, low: 16.416, source: 'Nasdaq 官方历史图',
+  coverageStart: '10/1/2007', coverageEnd: '12/24/2026',
+  upgradeAfter: '2099-01-01T00:00:00Z'
+};
+
 function request(url) {
   return new Promise((resolve, reject) => {
     const res = new EventEmitter();
@@ -38,7 +44,8 @@ function yahooPayload(symbol) {
     chart: {
       result: [
         {
-          timestamp: [Date.parse('1990-08-23T00:00:00Z') / 1000, Date.parse('2026-06-30T00:00:00Z') / 1000],
+          timestamp: [Date.parse(symbol === 'ASML' ? '1995-03-15' : '1990-08-23') / 1000,
+            Date.parse('2026-06-30') / 1000],
           indicators: {
             quote: [
               {
@@ -53,7 +60,7 @@ function yahooPayload(symbol) {
   };
 }
 
-function mockHistoryFetch() {
+function mockHistoryFetch(yahooStatus = 200) {
   global.fetch = async (url) => {
     const href = String(url);
     const symbol = Object.keys(FULL_HISTORY).find((item) => href.includes(item));
@@ -78,6 +85,7 @@ function mockHistoryFetch() {
       return { ok: false, status: 503, json: async () => ({}) };
     }
     if (href.includes('finance.yahoo.com')) {
+      if (yahooStatus !== 200) return { ok: false, status: yahooStatus };
       return { ok: true, status: 200, json: async () => yahooPayload(symbol) };
     }
     return originalFetch(url);
@@ -104,7 +112,7 @@ function seedContexts() {
         }
       ])
     );
-  server.__setContexts({
+  const contexts = {
     sox: {
       constituents: [
         { symbol: 'LRCX', name: '泛林集团', public: true },
@@ -114,10 +122,126 @@ function seedContexts() {
       ],
       store: storeFor(['LRCX', 'ASML', 'TSM', 'NVDA'])
     },
-    ndx: { constituents: [], store: {} },
+    ndx: { constituents: [{ symbol: 'ASML', name: '阿斯麦' }], store: storeFor(['ASML']) },
     top10: { constituents: [], store: {} },
     ai: { constituents: [], store: {} }
-  });
+  };
+  server.__setContexts(contexts);
+  return contexts;
+}
+
+async function assertAsmlData() {
+  for (const index of ['sox', 'ndx']) {
+    const data = await request('/api/data?index=' + index);
+    const stock = data.stocks.find((item) => item.symbol === 'ASML');
+    assert.equal(stock.historyLow, 2.374, index);
+    assert.equal(stock.historyHigh, 1999.96, index);
+  }
+}
+
+async function testAsmlWithoutYahoo() {
+  server.__resetAllTimeMetaState();
+  const contexts = seedContexts();
+  for (const index of ['sox', 'ndx']) contexts[index].store.ASML.historyLow = TRUNCATED.low;
+  fs.writeFileSync(META_FILE, JSON.stringify({ ASML: TRUNCATED }));
+  server.loadAllTimeMetaCache();
+  assert.equal(server.__allTimeCache.has('ASML'), false);
+  assert.equal(JSON.parse(fs.readFileSync(META_FILE)).ASML, undefined);
+  assert.equal(server.rememberAllTimeMeta('ASML', TRUNCATED), null);
+  await assertAsmlData(); // A list request can precede the first metadata request.
+
+  server.__allTimeCache.set('ASML', { ...TRUNCATED, coverageStart: '2007-10-01' });
+  server.__indexFeeds.openDReady = async () => true;
+  let calls = 0;
+  server.__klinePool.request = async (op, { symbol }) => {
+    assert.equal(op, 'meta');
+    assert.equal(symbol, 'ASML');
+    calls += 1;
+    return { ok: false, error: 'get_rehab: empty' };
+  };
+  mockHistoryFetch(403);
+  const url = '/api/meta?symbol=ASML';
+  const [meta, duplicate] = await Promise.all([request(url), request(url)]);
+  assert.deepEqual(meta, duplicate);
+  assert.deepEqual(Object.keys(meta).sort(),
+    ['coverageEnd', 'coverageStart', 'high', 'low', 'ok', 'source', 'symbol', 'updatedAt']);
+  assert.equal(meta.low, 2.374);
+  assert.equal(meta.high, 1999.96);
+  assert.equal(meta.coverageStart, '1995-03-15');
+  assert.equal(meta.coverageEnd, '2026-12-24');
+  assert.match(meta.source, /拆合股.*Nasdaq/);
+  for (const index of ['sox', 'ndx']) assert.equal(contexts[index].store.ASML.historyLow, meta.low);
+  await assertAsmlData();
+  const saved = JSON.parse(fs.readFileSync(META_FILE)).ASML;
+  assert.equal(saved.low, meta.low);
+  assert.ok(Date.parse(saved.upgradeAfter) > Date.now());
+
+  server.__resetAllTimeMetaState();
+  seedContexts();
+  server.loadAllTimeMetaCache();
+  await assertAsmlData();
+  assert.deepEqual(await request(url), meta);
+  assert.equal(calls, 1);
+}
+
+async function testOpenDAndFallbackExpiry() {
+  server.__resetAllTimeMetaState();
+  const { sox } = seedContexts();
+  fs.writeFileSync(META_FILE, '{}');
+  server.loadAllTimeMetaCache();
+  server.__indexFeeds.openDReady = async () => true;
+  const calls = [];
+  server.__klinePool.request = async (op, { symbol }) => {
+    calls.push([op, symbol]);
+    return { ok: true, ...FULL_HISTORY[symbol], coverageStart: '1995-03-15', coverageEnd: '2026-12-24' };
+  };
+  const asml = await request('/api/meta?symbol=ASML');
+  assert.equal(asml.source, 'Futu OpenD');
+  assert.equal(asml.low, 2.374);
+  assert.equal(asml.coverageStart, '1995-03-15');
+  await assertAsmlData();
+
+  // Unknown listing date: an old fallback must be retried despite a positive
+  // cached low and an invalid live snapshot. A normal snapshot still wins.
+  server.__allTimeCache.set('TSM', { ...TRUNCATED, upgradeAfter: '2000-01-01' });
+  assert.equal((await request('/api/meta?symbol=TSM')).low, 2.843);
+  assert.equal((await request('/api/meta?symbol=NVDA')).low, 0.03);
+  assert.deepEqual(calls, [['meta', 'ASML'], ['meta', 'TSM']]);
+
+  // A shorter response on the next refresh must not undo the improvement.
+  server.__allTimeCache.get('TSM').upgradeAfter = '2000-01-01';
+  server.__klinePool.request = async () => ({ ok: true, ...TRUNCATED });
+  assert.equal((await request('/api/meta?symbol=TSM')).low, 2.843);
+  assert.equal(server.__allTimeCache.get('TSM').coverageStart, '1995-03-15');
+
+  // A known later start is rejected even before the nominal expiry.
+  sox.store.LRCX.listingDate = '1984-05-11';
+  assert.equal(server.rememberAllTimeMeta('LRCX', TRUNCATED), null);
+  server.__allTimeCache.set('LRCX', TRUNCATED);
+  server.__indexFeeds.openDReady = async () => false;
+  mockHistoryFetch(403);
+  assert.equal((await request('/api/meta?symbol=LRCX')).low, null);
+  assert.equal(server.__allTimeCache.has('LRCX'), false);
+}
+
+async function testDisjointHistoryIsNotPersisted() {
+  server.__resetAllTimeMetaState();
+  seedContexts();
+  fs.writeFileSync(META_FILE, '{}');
+  server.__indexFeeds.openDReady = async () => false;
+  let calls = 0;
+  global.fetch = async () => {
+    calls += 1;
+    return { ok: true, json: async () => ({
+      data: { chart: [{ z: { dateTime: '12/24/2026', high: '1999.96', low: '1300' } }] }
+    }) };
+  };
+  const meta = await request('/api/meta?symbol=ASML');
+  assert.equal(meta.low, 2.374);
+  assert.equal(meta.coverageEnd, '2021-07-19');
+  assert.equal(server.__allTimeCache.has('ASML'), false);
+  assert.deepEqual(await request('/api/meta?symbol=ASML'), meta);
+  assert.equal(calls, 2); // Failure cooldown, no repeated downloads.
 }
 
 async function testNegativeSnapshotLowIsRepaired() {
@@ -221,10 +345,14 @@ function testFrontendRejectsNonPositiveHistoryPrices() {
 
 async function main() {
   try {
+    server.__indexFeeds.openDReady = async () => false;
     testMergeFutuRejectsNegativeLow();
     testPoisonedCacheIsDroppedOnLoad();
     testFrontendRejectsNonPositiveHistoryPrices();
     await testNegativeSnapshotLowIsRepaired();
+    await testAsmlWithoutYahoo();
+    await testOpenDAndFallbackExpiry();
+    await testDisjointHistoryIsNotPersisted();
     console.log('history-low tests passed');
   } finally {
     global.fetch = originalFetch;
