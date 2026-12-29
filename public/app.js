@@ -2204,16 +2204,23 @@ async function loadStockChart(symbol, period, options = {}) {
       return rows;
     } catch (err) {
       if (state.modalStockSymbol === symbol && state.modalPeriod === period) {
+        const timedOut = err?.name === 'AbortError' || err?.name === 'TimeoutError' ||
+          /timeout|timed out|超时/i.test(err?.message);
+        const error = document.createElement('div');
+        error.className = 'chart-error';
+        error.textContent = timedOut
+          ? '分时读取超时，请检查网络后重试'
+          : '分时读取失败，请检查网络后重试';
         const retry = document.createElement('button');
         retry.type = 'button';
-        retry.textContent = '读取失败，点击重试';
-        retry.style.pointerEvents = 'auto';
-        retry.style.cursor = 'pointer';
+        retry.className = 'chart-retry';
+        retry.textContent = '重试';
         retry.addEventListener('click', () => {
           els.chartMessage.textContent = '正在读取分时…';
           loadStockChart(state.modalStockSymbol, state.modalPeriod, { retry: true });
         });
-        els.chartMessage.replaceChildren(retry);
+        error.append(retry);
+        els.chartMessage.replaceChildren(error);
         els.chartMessage.hidden = false;
       }
       return null;
