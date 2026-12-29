@@ -66,7 +66,9 @@
 
 ASML 使用美元日内高低价，只调整拆合股。`listing-history.json` 汇总了 [1995-03-15 至 2021-07-19 的 6,633 根未复权日 K](https://github.com/josadark/django_bcoin/blob/acc3cf77c443a9532f8dbf440dc37a5c5c042085/static/images/Crypto/ASML.csv)。按 [拆合股记录](https://github.com/brandonchandler26/dmwp-research/blob/4362f2c1249ec6e9a173046bae5605d3f3d76f84/data/actions/ASML.json) 的生效日分段，核对 [2007、2012 年合股比例](https://github.com/jeffrey82221/twstock_api/blob/799c47dbad3d387a4886f70cf907609611685f94/app/us_price_events.csv)。每段从 `start` 当天到下一段开始前，记录 `Low` 最小值及日期、`High` 最大值和交易日数。`shares` 是当日生效的 [新股数, 旧股数]，只换算此前的价格。上市日最低价为 `19.50 / (2 × 2 × 3 × 8/9 × 77/100) ≈ 2.374188`。只看 2007-10-01 以来会得到 2008-11-20 的 `12.64 / 0.77 ≈ 16.416`。
 
-线上只读取分段汇总。OpenD 返回的日 K 不全或不可用时，可用与归档重叠的行情补齐近期数据。只有归档时保留实际截止日期，并继续重试。若再发生拆合股，需按上述方法更新归档及比例，保证外部图表回退也使用新的股本口径。运行 `node test/history-low.js` 和富途虚拟环境中的 `python -m unittest test.futu_history_range` 检查。
+LRCX 同样只按拆合股调整。Lam 于 1984-05-11 在 Nasdaq 上市，Yahoo 日线从 1984-05-04 开始。拆股为 1993-09-16 的 3:2、2000-03-17 的 3:1 和 2024-10-03 的 10:1。未复权分段最低价依次为 `3`、`8.375`、`6.63`、`56.32`，上市以来最低价为 `3 / (1.5 × 3 × 10) ≈ 0.066667`，出现在 1990-08-23。只看 OpenD 自 2006-12-14 起的日 K 会得到 `0.94`。Nasdaq 官方历史图从 1990-01-02 起，已包含该低点，但仍短于上市覆盖。
+
+线上只读取分段汇总。OpenD 返回的日 K 不全或不可用时，可用与归档重叠的行情补齐近期数据。只有归档时保留实际截止日期，并继续重试。上市日期未知时，起点更晚的来源不能覆盖已缓存或归档中更早的历史区间，但仍可用更新的截止日期或新的最高/最低价扩展该区间。若再发生拆合股，需按上述方法更新归档及比例，保证外部图表回退也使用新的股本口径。运行 `node test/history-low.js` 和富途虚拟环境中的 `python -m unittest test.futu_history_range` 检查。
 
 ## 网站端指数分时和日收盘价
 
