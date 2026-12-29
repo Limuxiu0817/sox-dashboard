@@ -1,5 +1,4 @@
 const PERIOD_KEYS = ['pre', 'regular', 'post', 'overnight', 'full'];
-const PERIOD_LIST = ['pre', 'regular', 'post', 'overnight', 'full'];
 const PERIOD_NAMES = {
   pre: '盘前',
   regular: '盘中',
@@ -2167,7 +2166,7 @@ async function loadStockChart(symbol, period, options = {}) {
   const cached = state.modalCache.get(key);
   const fresh = Boolean(cached && Date.now() - cached.timestamp < chartCacheTtl(period));
 
-  if (fresh && (silent || active)) {
+  if (fresh && !options.retry && (silent || active)) {
     if (active) drawActiveChart(symbol, period, cached.rows, cached.bounds);
     return cached.rows;
   }
@@ -2181,12 +2180,14 @@ async function loadStockChart(symbol, period, options = {}) {
   if (state.chartInFlight.has(key)) return state.chartInFlight.get(key);
 
   const request = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
       const response = await fetch(
         `/api/kline?index=${encodeURIComponent(state.indexKey)}&symbol=${encodeURIComponent(
           symbol
         )}&period=${encodeURIComponent(period)}`,
-        { cache: 'no-store' }
+        { cache: 'no-store', signal: controller.signal }
       );
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
@@ -2194,7 +2195,8 @@ async function loadStockChart(symbol, period, options = {}) {
       const rows = data.rows || [];
       const bounds = data.bounds || null;
       if (rows.length) {
-        state.modalCache.set(key, { rows, bounds, timestamp: Date.now() });
+        const timestamp = data.stale || data.partial ? 0 : Date.now();
+        state.modalCache.set(key, { rows, bounds, timestamp });
       } else {
         state.modalCache.delete(key);
       }
@@ -2202,10 +2204,28 @@ async function loadStockChart(symbol, period, options = {}) {
       return rows;
     } catch (err) {
       if (state.modalStockSymbol === symbol && state.modalPeriod === period) {
-        els.chartMessage.textContent = `读取失败：${err.message}`;
+        const timedOut = err?.name === 'AbortError' || err?.name === 'TimeoutError' ||
+          /timeout|timed out|超时/i.test(err?.message);
+        const error = document.createElement('div');
+        error.className = 'chart-error';
+        error.textContent = timedOut
+          ? '分时读取超时，请检查网络后重试'
+          : '分时读取失败，请检查网络后重试';
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'chart-retry';
+        retry.textContent = '重试';
+        retry.addEventListener('click', () => {
+          els.chartMessage.textContent = '正在读取分时…';
+          loadStockChart(state.modalStockSymbol, state.modalPeriod, { retry: true });
+        });
+        error.append(retry);
+        els.chartMessage.replaceChildren(error);
         els.chartMessage.hidden = false;
       }
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   })();
 
@@ -2268,12 +2288,6 @@ async function openStockModal(symbol) {
   updateModalHeader();
   loadStockMeta(symbol);
   await loadStockChart(symbol, state.modalPeriod);
-  if (state.modalStockSymbol !== symbol || els.stockModal.hidden) return;
-  const others = PERIOD_LIST.filter((period) => period !== state.modalPeriod);
-  setTimeout(() => {
-    if (state.modalStockSymbol !== symbol || els.stockModal.hidden) return;
-    others.forEach((period) => loadStockChart(symbol, period, { silent: true }));
-  }, 1200);
 }
 
 function syncModalPeriod() {
