@@ -4923,6 +4923,12 @@ function historyDate(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) ? date : null;
 }
 
+function historyCoverageStart(value) {
+  // "上市以来" is wider than any dated window and must not lose to a later start.
+  if (value === '上市以来') return '0000-01-01';
+  return historyDate(value);
+}
+
 function knownListingDate(value) {
   const date = historyDate(value);
   // OpenD can report the Unix epoch for unknown listings. Keep the epoch
@@ -5068,7 +5074,29 @@ function applyHistoryRangeToStores(symbol, high, low) {
   return range;
 }
 
+function listingDateUnknown(symbol) {
+  return !listingHistory.get(symbol)?.coverageStart &&
+    !knownListingDate(latestStoredStock(symbol)?.listingDate);
+}
+
+function preserveWiderHistory(symbol, meta) {
+  const existing = allTimeCache.get(symbol);
+  if (!meta || !existing || !listingDateUnknown(symbol)) return meta;
+  const previousStart = historyCoverageStart(existing.coverageStart);
+  const nextStart = historyCoverageStart(meta.coverageStart);
+  if (!previousStart || (nextStart && nextStart <= previousStart)) return meta;
+  // A later window may refresh the high/low or extend coverageEnd, but it
+  // cannot shrink an already cached listing-range start.
+  const merged = mergeHistoryMeta(existing, meta);
+  return {
+    ...merged,
+    coverageStart: existing.coverageStart,
+    source: existing.source || merged.source
+  };
+}
+
 function rememberAllTimeMeta(symbol, meta) {
+  meta = preserveWiderHistory(symbol, meta);
   const range = validHistoryRange(round(meta?.high, 3), round(meta?.low, 3));
   if (!range || !usableHistoryMeta(symbol, meta)) return null;
   const normalized = {
@@ -5381,9 +5409,10 @@ async function fetchFutuMeta(symbol, { futuOnly = false } = {}) {
     if (chart) meta = completeHistory(symbol, chart);
     // A provider outage must not replace a previously longer history with
     // a shorter chart, even if the snapshot lacks an explicit listing date.
-    const previousStart = historyDate(cached?.coverageStart);
-    const nextStart = historyDate(meta?.coverageStart);
-    if (meta && (!previousStart || (nextStart && nextStart <= previousStart))) {
+    const previousStart = historyCoverageStart(cached?.coverageStart);
+    const nextStart = historyCoverageStart(meta?.coverageStart);
+    if (meta && (!previousStart || (nextStart && nextStart <= previousStart) ||
+        (previousStart && nextStart && nextStart > previousStart && listingDateUnknown(symbol)))) {
       const saved = rememberAllTimeMeta(symbol, historyWithLatestHigh(meta, latestStoredStock(symbol)));
       if (saved) return saved;
     }

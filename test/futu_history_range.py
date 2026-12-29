@@ -127,8 +127,9 @@ class HistoryRangeTests(unittest.TestCase):
         ctx.request_history_kline.side_effect = request_history_kline
         ctx.get_rehab.return_value = (0, rehab)
         meta = fetch_history_range(ctx, "LRCX")
+        self.assertEqual(ctx.request_history_kline.call_args.kwargs["autype"], AuType.NONE)
         self.assertGreater(meta["low"], 0)
-        self.assertAlmostEqual(meta["low"], 0.2)
+        self.assertAlmostEqual(meta["low"], 2.0 / (1.5 * 3 * 10))
         self.assertAlmostEqual(meta["high"], 437.337)
 
 

@@ -211,7 +211,9 @@ async function testOpenDAndFallbackExpiry() {
 
   // A shorter response on the next refresh must not undo the improvement.
   server.__allTimeCache.get('TSM').upgradeAfter = '2000-01-01';
-  server.__klinePool.request = async () => ({ ok: true, ...TRUNCATED });
+  server.__klinePool.request = async () => ({
+    ok: true, high: 487.47, low: 16.416, coverageStart: '10/1/2007', coverageEnd: '12/24/2026'
+  });
   assert.equal((await request('/api/meta?symbol=TSM')).low, 2.843);
   assert.equal(server.__allTimeCache.get('TSM').coverageStart, '1995-03-15');
 
@@ -221,8 +223,9 @@ async function testOpenDAndFallbackExpiry() {
   server.__allTimeCache.set('LRCX', TRUNCATED);
   server.__indexFeeds.openDReady = async () => false;
   mockHistoryFetch(403);
-  assert.equal((await request('/api/meta?symbol=LRCX')).low, null);
-  assert.equal(server.__allTimeCache.has('LRCX'), false);
+  const lrcx = await request('/api/meta?symbol=LRCX');
+  assert.equal(lrcx.low, 0.067);
+  assert.equal(lrcx.coverageStart, '1984-05-04');
 }
 
 async function testDisjointHistoryIsNotPersisted() {
@@ -246,8 +249,15 @@ async function testDisjointHistoryIsNotPersisted() {
 }
 
 const LRCX_URL = '/api/meta?symbol=LRCX';
+const LRCX_ARCHIVE_START = '1984-05-04';
 const LRCX_DAILY = {
-  ok: true, ...FULL_HISTORY.LRCX, coverageStart: '1990-08-23', coverageEnd: '2026-12-24'
+  ok: true, ...FULL_HISTORY.LRCX, coverageStart: '1990-08-23', coverageEnd: '2026-12-28'
+};
+const LRCX_STALE = {
+  high: 437.337, low: 0.94, source: 'Futu OpenD',
+  coverageStart: '2006-12-14', coverageEnd: '2026-12-28',
+  updatedAt: '2026-12-29T03:19:36.820Z',
+  upgradeAfter: '2099-01-01T00:00:00Z'
 };
 
 function setupLrcx(listingDate) {
@@ -270,8 +280,8 @@ async function testPlaceholderListingDate() {
   const meta = await request(LRCX_URL);
   assert.equal(meta.low, 0.067);
   assert.equal(meta.high, 438.5);
-  assert.equal(meta.source, 'Futu OpenD');
-  assert.equal(meta.coverageStart, LRCX_DAILY.coverageStart);
+  assert.match(meta.source, /拆合股.*Futu/);
+  assert.equal(meta.coverageStart, LRCX_ARCHIVE_START);
   assert.ok(Date.parse(server.__allTimeCache.get('LRCX').upgradeAfter) > Date.now());
   for (const index of ['sox', 'ndx', 'ai']) {
     const data = await request('/api/data?index=' + index);
@@ -295,7 +305,7 @@ async function testNasdaqWithoutYahoo() {
   mockHistoryFetch(403, () => ({
     ok: true, json: async () => ({ data: { chart: [
       { z: { dateTime: '8/23/1990', high: '0.08', low: '0.0667' } },
-      { z: { dateTime: '12/24/2026', high: '438.5', low: '400' } }
+      { z: { dateTime: '12/28/2026', high: '438.5', low: '400' } }
     ] } })
   }));
   for (const date of ['1970-01-01', '1/1/1970', '1984-02-30', 'invalid', undefined]) {
@@ -306,8 +316,8 @@ async function testNasdaqWithoutYahoo() {
     assert.equal(warmup.low, meta.low);
     assert.equal(meta.low, 0.067, date);
     assert.equal(meta.high, 438.5, date);
-    assert.match(meta.source, /Nasdaq/);
-    assert.equal(meta.coverageStart, '1990-08-23');
+    assert.match(meta.source, /拆合股.*Nasdaq/);
+    assert.equal(meta.coverageStart, LRCX_ARCHIVE_START);
     assert.ok(Date.parse(server.__allTimeCache.get('LRCX').upgradeAfter) > Date.now());
   }
 }
@@ -324,7 +334,7 @@ async function testStoredRangeDuringOutage() {
   const meta = await request(LRCX_URL);
   assert.equal(meta.high, 438.5);
   assert.equal(meta.low, 0.067);
-  assert.equal(meta.coverageStart, null);
+  assert.equal(meta.coverageStart, LRCX_ARCHIVE_START);
   assert.deepEqual(await request(LRCX_URL), meta);
   assert.equal(calls, 1);
   assert.equal(server.__allTimeCache.has('LRCX'), false);
@@ -341,7 +351,7 @@ async function testStoredRangeDuringOutage() {
     server.__klinePool.request = () => pending;
     assert.deepEqual(await request(LRCX_URL), meta);
     finish(LRCX_DAILY);
-    assert.equal((await request(LRCX_URL)).coverageStart, LRCX_DAILY.coverageStart);
+    assert.equal((await request(LRCX_URL)).coverageStart, LRCX_ARCHIVE_START);
   } finally {
     clearTimeout(watchdog);
     Date.now = now;
@@ -351,15 +361,95 @@ async function testStoredRangeDuringOutage() {
 async function testPartialDailyRangeIsRetryable() {
   setupLrcx('1984-05-11');
   server.__indexFeeds.openDReady = async () => true;
-  server.__klinePool.request = async () => LRCX_DAILY;
+  server.__klinePool.request = async () => ({
+    ok: true, high: 437.337, low: 0.94, coverageStart: '2006-12-14', coverageEnd: '2026-12-28'
+  });
   mockHistoryFetch(403);
   const meta = await request(LRCX_URL);
   assert.equal(meta.low, 0.067);
   assert.equal(meta.high, 438.5);
-  assert.equal(meta.coverageStart, LRCX_DAILY.coverageStart);
-  assert.deepEqual(await request(LRCX_URL), meta);
+  assert.equal(meta.coverageStart, LRCX_ARCHIVE_START);
+  assert.match(meta.source, /拆合股.*Futu/);
+  assert.equal(server.__allTimeCache.get('LRCX').low, 0.067);
+}
+
+async function testStaleLrcxCacheInvalidatedWithoutYahoo() {
+  const contexts = setupLrcx('1970-01-01');
+  for (const index of ['sox', 'ndx', 'ai']) {
+    contexts[index].store.LRCX.historyLow = 0.94;
+    contexts[index].store.LRCX.historyHigh = 437.337;
+  }
+  fs.writeFileSync(META_FILE, JSON.stringify({ LRCX: LRCX_STALE }));
+  server.loadAllTimeMetaCache();
   assert.equal(server.__allTimeCache.has('LRCX'), false);
   assert.equal(JSON.parse(fs.readFileSync(META_FILE)).LRCX, undefined);
+
+  server.__indexFeeds.openDReady = async () => true;
+  server.__klinePool.request = async () => ({
+    ok: true, high: 437.337, low: 0.94, coverageStart: '2006-12-14', coverageEnd: '2026-12-28'
+  });
+  mockHistoryFetch(403);
+  const meta = await request(LRCX_URL);
+  assert.equal(meta.low, 0.067);
+  assert.equal(meta.high, 438.5);
+  assert.equal(meta.coverageStart, LRCX_ARCHIVE_START);
+  for (const index of ['sox', 'ndx', 'ai']) {
+    const data = await request('/api/data?index=' + index);
+    const stock = data.stocks.find(item => item.symbol === 'LRCX');
+    assert.equal(stock.historyLow, 0.067, index);
+    assert.equal(stock.historyHigh, 438.5, index);
+  }
+  const saved = JSON.parse(fs.readFileSync(META_FILE)).LRCX;
+  assert.equal(saved.low, 0.067);
+  assert.equal(saved.coverageStart, LRCX_ARCHIVE_START);
+}
+
+async function testShorterCoverageDoesNotOverwriteUnknownListing() {
+  server.__resetAllTimeMetaState();
+  const { sox } = seedContexts();
+  delete sox.store.TSM.listingDate;
+  fs.writeFileSync(META_FILE, '{}');
+  server.loadAllTimeMetaCache();
+  server.__allTimeCache.set('TSM', {
+    high: 487.47, low: 2.813, source: 'Nasdaq 官方历史图',
+    coverageStart: '1997-10-08', coverageEnd: '2026-12-24',
+    upgradeAfter: '2000-01-01T00:00:00Z'
+  });
+  server.__indexFeeds.openDReady = async () => true;
+  server.__klinePool.request = async () => ({
+    ok: true, high: 487.47, low: 4.12, coverageStart: '2006-12-14', coverageEnd: '2026-12-28'
+  });
+  mockHistoryFetch(403);
+  const meta = await request('/api/meta?symbol=TSM');
+  assert.equal(meta.low, 2.813);
+  assert.equal(meta.high, 487.47);
+  assert.equal(meta.coverageStart, '1997-10-08');
+  assert.equal(server.__allTimeCache.get('TSM').coverageStart, '1997-10-08');
+  assert.equal(server.rememberAllTimeMeta('TSM', {
+    high: 487.47, low: 4.12, source: 'Futu OpenD',
+    coverageStart: '2006-12-14', coverageEnd: '2026-12-28'
+  }).coverageStart, '1997-10-08');
+}
+
+async function testAsmlTsmStayOnKnownBasis() {
+  server.__resetAllTimeMetaState();
+  const { sox } = seedContexts();
+  Object.assign(sox.store.TSM, {
+    listingDate: '1970-01-01', historyQuoteValid: true, historyLow: 2.813, historyHigh: 487.47
+  });
+  mockHistoryFetch(403);
+  server.__indexFeeds.openDReady = async () => false;
+  const asml = await request('/api/meta?symbol=ASML');
+  const tsm = await request('/api/meta?symbol=TSM');
+  assert.equal(asml.low, 2.374);
+  assert.equal(asml.high, 1999.96);
+  assert.equal(tsm.low, 2.813);
+  assert.equal(tsm.high, 487.47);
+  await assertAsmlData();
+  const data = await request('/api/data?index=sox');
+  const tsmRow = data.stocks.find(item => item.symbol === 'TSM');
+  assert.equal(tsmRow.historyLow, 2.813);
+  assert.equal(tsmRow.historyHigh, 487.47);
 }
 
 async function testNegativeSnapshotLowIsRepaired() {
@@ -477,6 +567,9 @@ async function main() {
     await testNasdaqWithoutYahoo();
     await testStoredRangeDuringOutage();
     await testPartialDailyRangeIsRetryable();
+    await testStaleLrcxCacheInvalidatedWithoutYahoo();
+    await testShorterCoverageDoesNotOverwriteUnknownListing();
+    await testAsmlTsmStayOnKnownBasis();
     console.log('history-low tests passed');
   } finally {
     global.fetch = originalFetch;
