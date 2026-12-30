@@ -67,6 +67,7 @@ const els = {
   indexChart: document.getElementById('indexChart'),
   indexTooltip: document.getElementById('indexTooltip'),
   indexChartEmpty: document.getElementById('indexChartEmpty'),
+  indexChartNotice: document.getElementById('indexChartNotice'),
   indexVwap: document.getElementById('indexVwap'),
   indexHighMark: document.getElementById('indexHighMark'),
   indexLowMark: document.getElementById('indexLowMark'),
@@ -89,6 +90,7 @@ const els = {
   stockChart: document.getElementById('stockChart'),
   stockTooltip: document.getElementById('stockTooltip'),
   stockChartEmpty: document.getElementById('stockChartEmpty'),
+  stockChartNotice: document.getElementById('stockChartNotice'),
   settingsBackdrop: document.getElementById('settingsBackdrop'),
   shell: document.querySelector('.shell'),
   boardView: document.getElementById('boardView'),
@@ -239,6 +241,7 @@ function drawIndex() {
   els.indexVwap.textContent = ZPW.formatPrice(vwap);
   const result = ZPW.drawChart(els.indexChart, kline?.rows || [], {
     preClose: quote.preClose,
+    baselineLabel: '昨收',
     bounds: kline?.bounds,
     vwap,
     hoverX: state.hoverIndexX
@@ -323,6 +326,7 @@ function renderInspector() {
     els.inspName.textContent = '点击左侧表格查看走势';
     els.inspPrice.textContent = '--';
     els.stockChartEmpty.hidden = false;
+    els.stockChartNotice.hidden = true;
     return;
   }
   const quote = ZPW.displayStockQuote(stock, state.inspectorPeriod);
@@ -337,18 +341,22 @@ function renderInspector() {
   els.inspVwap.textContent = ZPW.formatPrice(vwap);
   const result = ZPW.drawChart(els.stockChart, state.stockKline?.rows || [], {
     preClose: quote.basis,
+    baselineLabel: quote.basisLabel,
     bounds: state.stockKline?.bounds,
     vwap,
     hoverX: state.hoverStockX
   });
   els.inspHigh.textContent = ZPW.formatPrice(result.high ?? quote.high);
   els.inspLow.textContent = ZPW.formatPrice(result.low ?? quote.low);
-  els.stockChartEmpty.hidden = Boolean(state.stockKline?.rows?.length);
-  if (!state.stockKline?.rows?.length) {
+  const hasStockRows = Boolean(state.stockKline?.rows?.length);
+  els.stockChartEmpty.hidden = hasStockRows;
+  els.stockChartNotice.hidden = true;
+  els.stockChartNotice.textContent = '';
+  if (!hasStockRows) {
     els.stockChartEmpty.textContent = state.stockKline?.error || state.stockKline?.warning || '该时段暂无个股分时';
   } else if (state.stockKline?.stale || state.stockKline?.partial) {
-    els.stockChartEmpty.hidden = false;
-    els.stockChartEmpty.textContent = state.stockKline.partial ? '个股分时不完整，显示已有数据' : '个股分时为延迟数据';
+    els.stockChartNotice.hidden = false;
+    els.stockChartNotice.textContent = state.stockKline.partial ? '个股分时不完整，显示已有数据' : '个股分时为延迟数据';
   }
   if (result.nearest) {
     els.stockTooltip.hidden = false;

@@ -509,15 +509,15 @@ async function capturePreview() {
     const image = await mainWindow.webContents.capturePage();
     fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, name), image.toPNG());
   };
-  await shot('audit2_main_default.png');
+  await shot('audit3_main_default.png');
 
   await mainWindow.webContents.executeJavaScript('window.__zpwSetPeriod && window.__zpwSetPeriod("full", 1)');
   await new Promise((resolve) => setTimeout(resolve, 1200));
-  await shot('audit2_full_1d.png');
+  await shot('audit3_full_1d.png');
 
   await mainWindow.webContents.executeJavaScript('window.__zpwSetPeriod && window.__zpwSetPeriod("full", 3)');
   await new Promise((resolve) => setTimeout(resolve, 1800));
-  await shot('audit2_full_3d.png');
+  await shot('audit3_full_3d.png');
 
   await mainWindow.webContents.executeJavaScript('window.__zpwSetPeriod && window.__zpwSetPeriod("overnight", 1)');
   await mainWindow.webContents.executeJavaScript('window.__zpwSelectStock && window.__zpwSelectStock("NVDA")');
@@ -531,7 +531,7 @@ async function capturePreview() {
     }
   }, 15000);
   await new Promise((resolve) => setTimeout(resolve, 800));
-  await shot('audit2_stock_detail.png');
+  await shot('audit3_stock_detail.png');
   let inspectorQuote = null;
   try {
     inspectorQuote = await mainWindow.webContents.executeJavaScript(
@@ -543,7 +543,7 @@ async function capturePreview() {
 
   await mainWindow.webContents.executeJavaScript('window.__zpwSeedWatchlist && window.__zpwSeedWatchlist()');
   await new Promise((resolve) => setTimeout(resolve, 500));
-  await shot('audit2_watchlist.png');
+  await shot('audit3_watchlist.png');
 
   await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("heatmap")');
   await waitFor(async () => {
@@ -554,15 +554,15 @@ async function capturePreview() {
     }
   }, 10000);
   await new Promise((resolve) => setTimeout(resolve, 600));
-  await shot('audit2_heatmap.png');
+  await shot('audit3_heatmap.png');
 
   await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("contribution")');
   await new Promise((resolve) => setTimeout(resolve, 600));
-  await shot('audit2_contribution.png');
+  await shot('audit3_contribution.png');
 
   await mainWindow.webContents.executeJavaScript('window.__zpwSeedPreviewAlert && window.__zpwSeedPreviewAlert()');
   await new Promise((resolve) => setTimeout(resolve, 500));
-  await shot('audit2_alerts.png');
+  await shot('audit3_alerts.png');
 
   await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("brief")');
   await waitFor(async () => {
@@ -573,7 +573,7 @@ async function capturePreview() {
     }
   }, 8000);
   await new Promise((resolve) => setTimeout(resolve, 600));
-  await shot('audit2_brief.png');
+  await shot('audit3_brief.png');
 
   await mainWindow.webContents.executeJavaScript(`
     window.__zpwOpenSettings && window.__zpwOpenSettings();
@@ -581,13 +581,13 @@ async function capturePreview() {
     if (banner) banner.hidden = true;
   `);
   await new Promise((resolve) => setTimeout(resolve, 400));
-  await shot('audit2_settings.png');
+  await shot('audit3_settings.png');
 
   showMiniWindow();
   await waitFor(() => miniWindow && miniWindow.isVisible(), 5000);
   await new Promise((resolve) => setTimeout(resolve, 800));
   const miniShot = await miniWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'audit2_mini.png'), miniShot.toPNG());
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'audit3_mini.png'), miniShot.toPNG());
 
   const nvda = lastSnapshot?.boards?.sox?.data?.stocks?.find((item) => item.symbol === 'NVDA') || null;
   const report = {
@@ -615,7 +615,7 @@ async function capturePreview() {
         }
       : null
   };
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'audit2_report.json'), `${JSON.stringify(report, null, 2)}\n`);
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'audit3_report.json'), `${JSON.stringify(report, null, 2)}\n`);
   quitting = true;
   app.quit();
 }

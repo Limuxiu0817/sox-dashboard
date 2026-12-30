@@ -1,6 +1,51 @@
-(function (root) {
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.ZPW = Object.assign(root.ZPW || {}, api);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   function cssVar(name, fallback) {
+    if (typeof document === 'undefined') return fallback;
     return getComputedStyle(document.body).getPropertyValue(name).trim() || fallback;
+  }
+
+  function placeChartLabels(items, options = {}) {
+    const minGap = Number.isFinite(options.minGap) ? options.minGap : 13;
+    const top = Number.isFinite(options.top) ? options.top : 12;
+    const bottom = Number.isFinite(options.bottom) ? options.bottom : 200;
+    const placed = (items || [])
+      .filter((item) => item && Number.isFinite(item.y))
+      .map((item) => ({
+        ...item,
+        labelY: item.prefer === 'below' ? item.y + 12 : item.y - 6
+      }))
+      .sort((a, b) => a.labelY - b.labelY || a.y - b.y);
+
+    for (let i = 1; i < placed.length; i += 1) {
+      if (placed[i].labelY - placed[i - 1].labelY < minGap) {
+        placed[i].labelY = placed[i - 1].labelY + minGap;
+      }
+    }
+    if (placed.length) {
+      const overflow = placed[placed.length - 1].labelY - (bottom - 2);
+      if (overflow > 0) {
+        for (const item of placed) item.labelY -= overflow;
+      }
+      const underflow = top - placed[0].labelY;
+      if (underflow > 0) {
+        for (const item of placed) item.labelY += underflow;
+      }
+    }
+    return placed;
+  }
+
+  function drawLabel(ctx, text, x, y, color) {
+    const width = Math.ceil(ctx.measureText(text).width) + 8;
+    const height = 14;
+    const top = y - 11;
+    ctx.fillStyle = 'rgba(7, 13, 18, 0.88)';
+    ctx.fillRect(x - 2, top, width, height);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x + 2, y);
   }
 
   function drawChart(canvas, rows, options = {}) {
@@ -29,6 +74,10 @@
     if (preClose !== null) {
       min = Math.min(min, preClose);
       max = Math.max(max, preClose);
+    }
+    if (Number.isFinite(options.vwap)) {
+      min = Math.min(min, options.vwap);
+      max = Math.max(max, options.vwap);
     }
     const range = max - min || 1;
     const bounds = options.bounds;
@@ -71,8 +120,6 @@
       ctx.lineTo(width - pad.right, y);
       ctx.stroke();
       ctx.restore();
-      ctx.fillStyle = muted;
-      ctx.fillText('昨收', pad.left + 4, Math.max(12, y - 6));
     }
 
     ctx.beginPath();
@@ -117,8 +164,27 @@
       ctx.lineTo(width - pad.right, y);
       ctx.stroke();
       ctx.restore();
-      ctx.fillStyle = '#7dd3fc';
-      ctx.fillText('VWAP', pad.left + 4, Math.min(height - 4, y + 12));
+    }
+
+    const labels = [];
+    if (preClose !== null) {
+      labels.push({
+        text: options.baselineLabel || '昨收',
+        y: yAt(preClose),
+        color: muted,
+        prefer: Number.isFinite(options.vwap) && yAt(options.vwap) <= yAt(preClose) ? 'below' : 'above'
+      });
+    }
+    if (Number.isFinite(options.vwap)) {
+      labels.push({
+        text: 'VWAP',
+        y: yAt(options.vwap),
+        color: '#7dd3fc',
+        prefer: preClose !== null && yAt(options.vwap) <= yAt(preClose) ? 'above' : 'below'
+      });
+    }
+    for (const label of placeChartLabels(labels, { top: pad.top + 10, bottom: height - pad.bottom })) {
+      drawLabel(ctx, label.text, pad.left + 4, label.labelY, label.color);
     }
 
     const points = valid.map((row) => ({ ...row, x: xAt(row.ts), y: yAt(row.close) }));
@@ -142,5 +208,5 @@
     return { points, valid, high, low };
   }
 
-  root.ZPW = Object.assign(root.ZPW || {}, { drawChart });
-})(typeof globalThis !== 'undefined' ? globalThis : this);
+  return { drawChart, placeChartLabels };
+});

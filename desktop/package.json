@@ -7,7 +7,7 @@
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test ./test/format.test.js ./test/sort.test.js ./test/quote.test.js ./test/stock-quote.test.js ./test/normalize.test.js ./test/settings.test.js ./test/api-client.test.js ./test/ipc-contract.test.js ./test/alerts.test.js ./test/watchlist.test.js ./test/heatmap.test.js ./test/contribution.test.js ./test/brief.test.js",
+    "test": "node --test ./test/format.test.js ./test/sort.test.js ./test/quote.test.js ./test/stock-quote.test.js ./test/chart.test.js ./test/normalize.test.js ./test/settings.test.js ./test/api-client.test.js ./test/ipc-contract.test.js ./test/alerts.test.js ./test/watchlist.test.js ./test/heatmap.test.js ./test/contribution.test.js ./test/brief.test.js",
     "build:win": "electron-builder --win portable nsis --x64"
   },
   "build": {
