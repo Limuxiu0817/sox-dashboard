@@ -16,7 +16,20 @@
     const quote = board?.displayQuote || {};
     const data = board?.data || {};
     const session = period || 'full';
-    return `${key.toUpperCase()} ${formatPrice(quote.price)} ${formatPct(quote.changePct)} · 涨 ${data.stocks ? data.stocks.filter((s) => ((s[session] || s.full)?.changePct || 0) > 0).length : '--'} / 跌 ${data.stocks ? data.stocks.filter((s) => ((s[session] || s.full)?.changePct || 0) < 0).length : '--'}`;
+    const stockChange = (stock) => {
+      if (typeof require === 'function') {
+        try {
+          return require('./stock-quote').displayStockQuote(stock, session).changePct;
+        } catch {
+          // Renderer falls through to the shared browser helper.
+        }
+      }
+      if (typeof ZPW !== 'undefined' && typeof ZPW.displayStockQuote === 'function') {
+        return ZPW.displayStockQuote(stock, session).changePct;
+      }
+      return (stock[session] || stock.full)?.changePct;
+    };
+    return `${key.toUpperCase()} ${formatPrice(quote.price)} ${formatPct(quote.changePct)} · 涨 ${data.stocks ? data.stocks.filter((s) => (stockChange(s) || 0) > 0).length : '--'} / 跌 ${data.stocks ? data.stocks.filter((s) => (stockChange(s) || 0) < 0).length : '--'}`;
   }
 
   function buildSessionBrief(snapshot, contributionApi) {

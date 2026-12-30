@@ -162,7 +162,7 @@ function breadthFromStocks(stocks, period) {
   let declines = 0;
   let unchanged = 0;
   for (const stock of stocks || []) {
-    const change = stock[period]?.changePct ?? stock.full?.changePct;
+    const change = ZPW.displayStockQuote(stock, period).changePct;
     if (!Number.isFinite(change)) continue;
     if (change > 0) advances += 1;
     else if (change < 0) declines += 1;
@@ -283,7 +283,7 @@ function renderTable() {
   }
   els.tableBody.replaceChildren();
   stocks.forEach((stock, index) => {
-    const quote = stock[state.period] || stock.full || {};
+    const quote = ZPW.displayStockQuote(stock, state.period);
     const tr = document.createElement('tr');
     tr.dataset.symbol = stock.symbol;
     if (state.selected === stock.symbol) tr.classList.add('active');
@@ -325,20 +325,18 @@ function renderInspector() {
     els.stockChartEmpty.hidden = false;
     return;
   }
-  const quote = stock[state.inspectorPeriod] || stock.full || {};
+  const quote = ZPW.displayStockQuote(stock, state.inspectorPeriod);
   els.inspSymbol.textContent = stock.symbol;
   els.inspName.textContent = stock.name;
   els.inspPrice.textContent = ZPW.formatPrice(quote.price);
   els.inspPrice.className = ZPW.metricClass(quote.changePct);
   setMetric(els.inspChange, ZPW.formatPct(quote.changePct), quote.changePct);
-  const changeValue =
-    Number.isFinite(quote.price) && Number.isFinite(stock.prevClose) ? quote.price - stock.prevClose : null;
-  setMetric(els.inspChangeVal, ZPW.formatChangeValue(changeValue), changeValue);
-  els.inspMeta.textContent = `昨收 ${ZPW.formatPrice(stock.prevClose)} · 市值 ${ZPW.formatMarketCap(stock.marketCap)} · 权重 ${ZPW.formatWeight(stock.indexWeightPct)}`;
+  setMetric(els.inspChangeVal, ZPW.formatChangeValue(quote.changeValue), quote.changeValue);
+  els.inspMeta.textContent = `${quote.basisLabel} ${ZPW.formatPrice(quote.basis)} · 市值 ${ZPW.formatMarketCap(stock.marketCap)} · 权重 ${ZPW.formatWeight(stock.indexWeightPct)}`;
   const vwap = ZPW.computeVwap(state.stockKline?.rows || []);
   els.inspVwap.textContent = ZPW.formatPrice(vwap);
   const result = ZPW.drawChart(els.stockChart, state.stockKline?.rows || [], {
-    preClose: stock.prevClose,
+    preClose: quote.basis,
     bounds: state.stockKline?.bounds,
     vwap,
     hoverX: state.hoverStockX
@@ -356,7 +354,7 @@ function renderInspector() {
     els.stockTooltip.hidden = false;
     els.stockTooltip.style.left = `${Math.min(result.nearest.x + 8, 180)}px`;
     els.stockTooltip.style.top = '12px';
-    els.stockTooltip.textContent = `${result.nearest.time || ''}  ${ZPW.formatPrice(result.nearest.close)}${hoverChange(result.nearest.close, stock.prevClose)}`;
+    els.stockTooltip.textContent = `${result.nearest.time || ''}  ${ZPW.formatPrice(result.nearest.close)}${hoverChange(result.nearest.close, quote.basis)}`;
   } else {
     els.stockTooltip.hidden = true;
   }
@@ -412,7 +410,7 @@ function drawHeatmap() {
       if (cell.w > 48) ctx.fillText(cell.sector, cell.x + 4, cell.y + 12);
       continue;
     }
-    const change = cell[state.period]?.changePct ?? cell.full?.changePct;
+    const change = ZPW.displayStockQuote(cell, state.period).changePct;
     ctx.fillStyle = ZPW.heatColor(change, state.settings?.colorConvention);
     ctx.fillRect(cell.x, cell.y, Math.max(0, cell.w - 1), Math.max(0, cell.h - 1));
     if (cell.w > 42 && cell.h > 22) {
@@ -784,11 +782,11 @@ function bindUi() {
       els.heatmapTooltip.hidden = true;
       return;
     }
-    const change = hit[state.period]?.changePct ?? hit.full?.changePct;
+    const quote = ZPW.displayStockQuote(hit, state.period);
     els.heatmapTooltip.hidden = false;
     els.heatmapTooltip.style.left = `${Math.min(x + 12, rect.width - 180)}px`;
     els.heatmapTooltip.style.top = `${Math.min(y + 12, rect.height - 60)}px`;
-    els.heatmapTooltip.textContent = `${hit.symbol} ${hit.name}  ${ZPW.formatPrice(hit[state.period]?.price ?? hit.full?.price)}  ${ZPW.formatPct(change)}  权重 ${ZPW.formatWeight(hit.indexWeightPct)}`;
+    els.heatmapTooltip.textContent = `${hit.symbol} ${hit.name}  ${ZPW.formatPrice(quote.price)}  ${ZPW.formatPct(quote.changePct)}  权重 ${ZPW.formatWeight(hit.indexWeightPct)}`;
   });
   els.heatmapCanvas.addEventListener('mouseleave', () => {
     els.heatmapTooltip.hidden = true;
@@ -954,6 +952,19 @@ window.__zpwSelectFirstStock = async () => {
   const first = displayedStocks()[0];
   if (first) await selectStock(first.symbol);
 };
+window.__zpwSelectStock = async (symbol) => {
+  if (symbol) await selectStock(symbol);
+};
+window.__zpwInspectorQuote = () => ({
+  symbol: els.inspSymbol.textContent,
+  price: els.inspPrice.textContent,
+  changePct: els.inspChange.textContent,
+  changeValue: els.inspChangeVal.textContent,
+  meta: els.inspMeta.textContent,
+  priceClass: els.inspPrice.className,
+  changeClass: els.inspChange.className,
+  changeValueClass: els.inspChangeVal.className
+});
 window.__zpwInspectorReady = () => Boolean(state.selected && state.stockKline?.rows?.length);
 window.__zpwOpenView = (view) => showView(view);
 window.__zpwSetPeriod = async (period, days = 1) => {
@@ -976,7 +987,11 @@ window.__zpwOpenSettings = () => {
 };
 window.__zpwSeedWatchlist = async () => {
   if (!state.watchlist.length) {
-    state.watchlist = ZPW.toggleWatch(state.watchlist, 'sox', displayedStocks()[0]?.symbol || 'LSCC');
+    const symbols = displayedStocks().map((item) => item.symbol);
+    const first = symbols.includes('NVDA') ? 'NVDA' : symbols[0] || 'NVDA';
+    const second = symbols.find((symbol) => symbol !== first) || 'AVGO';
+    state.watchlist = ZPW.toggleWatch(state.watchlist, 'sox', first);
+    state.watchlist = ZPW.toggleWatch(state.watchlist, 'sox', second);
     await window.zpw.setWatchlist(state.watchlist);
   }
   showView('watchlist');
@@ -990,6 +1005,14 @@ window.__zpwSeedPreviewAlert = async () => {
         index: 'sox',
         kind: 'change_pct',
         threshold: 0.5
+      }),
+      ZPW.sanitizeRule({
+        id: 'preview_nvda_price',
+        targetType: 'stock',
+        index: 'sox',
+        symbol: 'NVDA',
+        kind: 'price_above',
+        threshold: 100
       })
     ];
     state.alerts = await window.zpw.setAlerts(state.alerts);

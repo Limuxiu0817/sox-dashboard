@@ -3,19 +3,32 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.ZPW = Object.assign(root.ZPW || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  function displayQuote(stock, period) {
+    if (typeof require === 'function') {
+      try {
+        return require('./stock-quote').displayStockQuote(stock, period);
+      } catch {
+        // Renderer falls through to the shared browser helper.
+      }
+    }
+    if (typeof ZPW !== 'undefined' && typeof ZPW.displayStockQuote === 'function') {
+      return ZPW.displayStockQuote(stock, period);
+    }
+    const quote = stock?.[period] || stock?.full || stock?.regular || {};
+    return { price: quote.price ?? null, changePct: quote.changePct ?? null };
+  }
+
   function numericValue(stock, key, period) {
     if (key === 'indexWeight' || key === 'indexWeightPct') return stock.indexWeightPct;
     if (key === 'marketCap') return stock.marketCap;
     if (key === 'price') {
-      const quote = stock[period] || stock.full || stock.regular;
-      return quote?.price ?? null;
+      return displayQuote(stock, period).price ?? null;
     }
     if (key === 'changePct') {
-      const quote = stock[period] || stock.full || stock.regular;
-      return quote?.changePct ?? null;
+      return displayQuote(stock, period).changePct ?? null;
     }
     if (['pre', 'regular', 'post', 'overnight', 'full'].includes(key)) {
-      return stock[key]?.changePct ?? null;
+      return displayQuote(stock, key).changePct ?? null;
     }
     return stock[key];
   }

@@ -3,6 +3,21 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.ZPW = Object.assign(root.ZPW || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  function displayQuote(stock, period) {
+    if (typeof require === 'function') {
+      try {
+        return require('./stock-quote').displayStockQuote(stock, period);
+      } catch {
+        // Renderer falls through to the shared browser helper.
+      }
+    }
+    if (typeof ZPW !== 'undefined' && typeof ZPW.displayStockQuote === 'function') {
+      return ZPW.displayStockQuote(stock, period);
+    }
+    const quote = stock?.[period] || stock?.full || {};
+    return { price: quote.price ?? null, changePct: quote.changePct ?? null };
+  }
+
   function itemKey(item) {
     return `${item.index}:${item.symbol}`;
   }
@@ -39,7 +54,7 @@
   function resolveWatchQuotes(items, snapshot, period = 'full') {
     return sanitizeWatchlist(items).map((item) => {
       const stock = snapshot?.boards?.[item.index]?.data?.stocks?.find((row) => row.symbol === item.symbol);
-      const quote = stock?.[period] || stock?.full || {};
+      const quote = displayQuote(stock, period);
       return {
         ...item,
         name: stock?.name || item.symbol,

@@ -56,11 +56,20 @@
     }
     const stock = board.data?.stocks?.find((item) => item.symbol === rule.symbol);
     if (!stock) return null;
-    const session = stock[period] || stock.full || stock.regular || {};
+    let quote = stock[period] || stock.full || stock.regular || {};
+    if (typeof require === 'function') {
+      try {
+        quote = require('./stock-quote').displayStockQuote(stock, period);
+      } catch {
+        // Renderer falls through to the shared browser helper.
+      }
+    } else if (typeof ZPW !== 'undefined' && typeof ZPW.displayStockQuote === 'function') {
+      quote = ZPW.displayStockQuote(stock, period);
+    }
     return {
       label: `${stock.symbol} ${stock.name || ''}`.trim(),
-      price: session.price,
-      changePct: session.changePct,
+      price: quote.price,
+      changePct: quote.changePct,
       key: `stock:${rule.index}:${stock.symbol}`
     };
   }

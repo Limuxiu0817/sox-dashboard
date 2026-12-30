@@ -3,10 +3,24 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.ZPW = Object.assign(root.ZPW || {}, api);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  function displayChangePct(stock, period) {
+    if (typeof require === 'function') {
+      try {
+        return require('./stock-quote').displayStockQuote(stock, period).changePct;
+      } catch {
+        // Renderer falls through to the shared browser helper.
+      }
+    }
+    if (typeof ZPW !== 'undefined' && typeof ZPW.displayStockQuote === 'function') {
+      return ZPW.displayStockQuote(stock, period).changePct;
+    }
+    return stock?.[period]?.changePct ?? stock?.full?.changePct ?? null;
+  }
+
   function contributionValue(stock, period = 'full') {
     if (stock?.indexWeight === null || stock?.indexWeight === undefined) return null;
     const weight = Number(stock.indexWeight);
-    const rawChange = stock?.[period]?.changePct ?? stock?.full?.changePct;
+    const rawChange = displayChangePct(stock, period);
     if (rawChange === null || rawChange === undefined) return null;
     const changePct = Number(rawChange);
     if (!Number.isFinite(weight) || !Number.isFinite(changePct)) return null;
@@ -21,7 +35,7 @@
         category: stock.category,
         indexWeight: stock.indexWeight ?? null,
         indexWeightPct: stock.indexWeightPct ?? null,
-        changePct: stock?.[period]?.changePct ?? stock?.full?.changePct ?? null,
+        changePct: displayChangePct(stock, period),
         contribution: contributionValue(stock, period)
       }))
       .filter((row) => Number.isFinite(row.contribution));
