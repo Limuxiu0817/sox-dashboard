@@ -1,5 +1,6 @@
-import { candleChangePct, type ChartMode } from '../core/candles';
+import { type ChartMode } from '../core/candles';
 import { formatEtClock, formatPct, formatPrice } from '../core/format';
+import { inspectChangePct } from '../core/stock-quote';
 import type { ChartBounds, ColorMode, KlineRow } from '../core/types';
 
 export interface ChartHit {
@@ -221,7 +222,7 @@ export function hitTestChart(
     }
   });
   const row = rows[best];
-  const changePct = candleChangePct(row, preClose) ?? (preClose && preClose > 0 ? ((row.close - preClose) / preClose) * 100 : null);
+  const changePct = inspectChangePct(row.close, preClose);
   return {
     row,
     x: padL + ((row.ts - start) / Math.max(1, end - start)) * plotW,

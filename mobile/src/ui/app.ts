@@ -5,6 +5,7 @@ import { boardContributionSummary } from '../core/contribution';
 import { formatChange, formatMarketCap, formatPct, formatPrice, formatWeight, metricClass } from '../core/format';
 import { buildHeatmap, groupHeatmap, heatColor } from '../core/heatmap';
 import { sortStocks, stockQuote } from '../core/normalize';
+import { displayStockQuote, stockQuoteBasis } from '../core/stock-quote';
 import { acceptResponse, defaultAlertThreshold, missingBriefKlineKeys } from '../core/refresh-guard';
 import { indexQuote, sessionBadge } from '../core/replay';
 import {
@@ -745,7 +746,7 @@ export function mountApp(root: HTMLElement) {
   function renderDetail() {
     if (!state.detail) return '';
     const { stock, indexKey, period, kline } = state.detail;
-    const quote = stockQuote(stock, period);
+    const quote = displayStockQuote(stock, period);
     const watched = state.watchlist.some((item) => item.symbol === stock.symbol && item.indexKey === indexKey);
     return `
       <div class="detail-page" data-view="detail">
@@ -757,12 +758,12 @@ export function mountApp(root: HTMLElement) {
         <section class="hero">
           <div class="quote">
             <div class="price ${metricClass(quote.changePct)}">${formatPrice(quote.price)}</div>
-            <div class="chg ${metricClass(quote.changePct)}">${formatPct(quote.changePct)}</div>
+            <div class="chg ${metricClass(quote.changePct)}">${formatChange(quote.changeValue)}  ${formatPct(quote.changePct)}</div>
           </div>
           <div class="meta-grid">
             <div><b>最高</b><strong>${formatPrice(quote.high)}</strong></div>
             <div><b>最低</b><strong>${formatPrice(quote.low)}</strong></div>
-            <div><b>市值</b><strong>${formatMarketCap(stock.marketCap)}</strong></div>
+            <div><b>${quote.basisLabel}</b><strong>${formatPrice(quote.basis)}</strong></div>
             <div><b>权重</b><strong>${formatWeight(stock.indexWeightPct)}</strong></div>
           </div>
         </section>
@@ -832,7 +833,7 @@ export function mountApp(root: HTMLElement) {
     if (detailCanvas && state.detail?.kline) {
       drawMarketChart(detailCanvas, displayRows(state.detail.kline.rows, state.chartMode), state.detail.kline.bounds, {
         colorMode: state.settings.colorMode,
-        preClose: state.detail.stock.prevClose,
+        preClose: stockQuoteBasis(state.detail.stock, state.detail.period),
         vwap: state.chartMode === 'line',
         mode: state.chartMode,
         crosshairIndex: state.crosshair
@@ -842,7 +843,7 @@ export function mountApp(root: HTMLElement) {
     if (landCanvas) {
       const rows = displayRows(state.detail?.kline?.rows || kline?.rows || [], state.chartMode);
       const bounds = state.detail?.kline?.bounds || kline?.bounds || null;
-      const pre = state.detail ? state.detail.stock.prevClose : quote.preClose;
+      const pre = state.detail ? stockQuoteBasis(state.detail.stock, state.detail.period) : quote.preClose;
       drawMarketChart(landCanvas, rows, bounds, {
         colorMode: state.settings.colorMode,
         preClose: pre,
@@ -937,12 +938,12 @@ export function mountApp(root: HTMLElement) {
     const quote = indexQuote(kline, currentBoard()?.session);
     bindChart(root.querySelector('#marketChart'), root.querySelector('#crosshairTip'), currentDisplayRows(), kline?.bounds || null, quote.preClose);
     if (state.detail?.kline) {
-      bindChart(root.querySelector('#detailChart'), root.querySelector('#detailTip'), displayRows(state.detail.kline.rows, state.chartMode), state.detail.kline.bounds, state.detail.stock.prevClose);
+      bindChart(root.querySelector('#detailChart'), root.querySelector('#detailTip'), displayRows(state.detail.kline.rows, state.chartMode), state.detail.kline.bounds, stockQuoteBasis(state.detail.stock, state.detail.period));
     }
     if (state.landscape) {
       const rows = displayRows(state.detail?.kline?.rows || kline?.rows || [], state.chartMode);
       const bounds = state.detail?.kline?.bounds || kline?.bounds || null;
-      bindChart(root.querySelector('#landChart'), root.querySelector('#landTip'), rows, bounds, state.detail ? state.detail.stock.prevClose : quote.preClose);
+      bindChart(root.querySelector('#landChart'), root.querySelector('#landTip'), rows, bounds, state.detail ? stockQuoteBasis(state.detail.stock, state.detail.period) : quote.preClose);
     }
     root.querySelectorAll<HTMLElement>('[data-chart-mode]').forEach((el) => {
       el.onclick = () => {

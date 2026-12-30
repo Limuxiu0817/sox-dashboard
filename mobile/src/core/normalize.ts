@@ -11,11 +11,8 @@ import type {
   StockKlinePayload,
   StockRow
 } from './types';
+import { displayStockQuote } from './stock-quote';
 import { INDEX_KEYS, PERIOD_KEYS } from './types';
-
-function emptyQuote(): SessionQuote {
-  return { price: null, changePct: null, high: null, low: null, time: null, label: null };
-}
 
 export function normalizeSessionQuote(raw: unknown): SessionQuote {
   const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
@@ -199,7 +196,7 @@ export function normalizeStockKline(raw: unknown, fallbackSymbol = ''): StockKli
 }
 
 export function stockQuote(stock: StockRow, period: PeriodKey): SessionQuote {
-  return stock[period] || emptyQuote();
+  return displayStockQuote(stock, period);
 }
 
 export function sortStocks(stocks: StockRow[], period: PeriodKey, mode: 'change' | 'weight' | 'cap' = 'change'): StockRow[] {
@@ -215,7 +212,7 @@ export function sortStocks(stocks: StockRow[], period: PeriodKey, mode: 'change'
     if (mode === 'cap') {
       return (b.marketCap ?? -Infinity) - (a.marketCap ?? -Infinity);
     }
-    return (b[period].changePct ?? -Infinity) - (a[period].changePct ?? -Infinity);
+    return (stockQuote(b, period).changePct ?? -Infinity) - (stockQuote(a, period).changePct ?? -Infinity);
   });
   return copy;
 }
