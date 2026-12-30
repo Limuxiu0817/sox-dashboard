@@ -1,5 +1,6 @@
 import { normalizeBoardPayload, normalizeIndexKline, normalizeStockKline } from './normalize';
 import type { BoardPayload, IndexKey, IndexKlinePayload, PeriodKey, StockKlinePayload } from './types';
+import { preferFreshKline, shouldRetryStale } from './refresh-guard';
 import { defaultApiBase, isNativeRuntime } from './runtime';
 import { DEFAULT_API_BASE } from './types';
 
@@ -84,10 +85,10 @@ export async function fetchStockKline(
 ): Promise<StockKlinePayload> {
   const path = `/api/kline?index=${encodeURIComponent(index)}&symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}`;
   const first = normalizeStockKline(await getJson(base, path), symbol);
-  if (!first.stale) return first;
+  if (!shouldRetryStale(first)) return first;
   await new Promise((resolve) => setTimeout(resolve, 900));
   const second = normalizeStockKline(await getJson(base, path), symbol);
-  return second.rows.length ? second : first;
+  return preferFreshKline(first, second);
 }
 
 export async function fetchAllBoards(base: string): Promise<Record<IndexKey, BoardPayload>> {

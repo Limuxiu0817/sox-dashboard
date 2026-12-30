@@ -5,6 +5,7 @@ import { boardContributionSummary } from '../core/contribution';
 import { formatChange, formatMarketCap, formatPct, formatPrice, formatWeight, metricClass } from '../core/format';
 import { buildHeatmap, groupHeatmap, heatColor } from '../core/heatmap';
 import { sortStocks, stockQuote } from '../core/normalize';
+import { acceptResponse, defaultAlertThreshold } from '../core/refresh-guard';
 import { indexQuote, sessionBadge } from '../core/replay';
 import {
   DEFAULT_TICK_COUNT,
@@ -142,12 +143,12 @@ export function mountApp(root: HTMLElement) {
     if (!silent) state.loading = true;
     try {
       const boards = await fetchAllBoards(state.settings.apiBase);
-      if (seq !== viewSeq) return;
+      if (!acceptResponse(seq, viewSeq, {}, {})) return;
       state.boards = boards;
       const klineJobs = INDEX_KEYS.filter((key) => key !== 'top10').map(async (key) => {
         try {
           const payload = await fetchIndexKline(state.settings.apiBase, key, period, days);
-          if (seq !== viewSeq || state.period !== period || state.days !== days) return;
+          if (!acceptResponse(seq, viewSeq, { period, days }, { period: state.period, days: state.days })) return;
           state.klines[klineKey(key, period, days)] = payload;
         } catch (err) {
           if (key === state.indexKey) throw err;
@@ -179,11 +180,11 @@ export function mountApp(root: HTMLElement) {
     const detailPeriod = state.detail?.period;
     try {
       const board = await fetchBoard(state.settings.apiBase, indexKey);
-      if (seq !== viewSeq || state.indexKey !== indexKey) return;
+      if (!acceptResponse(seq, viewSeq, { indexKey }, { indexKey: state.indexKey })) return;
       state.boards[indexKey] = board;
       if (indexKey !== 'top10') {
         const payload = await fetchIndexKline(state.settings.apiBase, indexKey, period, days);
-        if (seq !== viewSeq || state.indexKey !== indexKey || state.period !== period || state.days !== days) return;
+        if (!acceptResponse(seq, viewSeq, { indexKey, period, days }, { indexKey: state.indexKey, period: state.period, days: state.days })) return;
         state.klines[klineKey(indexKey, period, days)] = payload;
       }
       if (state.detail && detailSymbol && state.detail.stock.symbol === detailSymbol && state.detail.period === detailPeriod) {
@@ -626,7 +627,17 @@ export function mountApp(root: HTMLElement) {
     `;
   }
 
+  function alertFormPrice(indexKey: IndexKey, symbol: string | null) {
+    if (symbol) {
+      const stock = state.boards[indexKey]?.stocks.find((item) => item.symbol === symbol);
+      return stock ? stockQuote(stock, state.period).price : null;
+    }
+    const quote = indexQuote(state.klines[klineKey(indexKey)] || null, state.boards[indexKey]?.session);
+    return quote.price;
+  }
+
   function renderAlerts() {
+    const defaultThreshold = defaultAlertThreshold('price_above', alertFormPrice(state.indexKey, null));
     return `
       <div class="panel" data-view="alerts">
         <div class="section-title"><h2>到价 / 异动提醒</h2><span class="tiny">${state.alerts.length} 条规则</span></div>
@@ -644,7 +655,7 @@ export function mountApp(root: HTMLElement) {
             <option value="spike">短时急拉/急跌</option>
           </select>
           <label>阈值（价格或百分数）</label>
-          <input name="threshold" type="number" step="0.01" value="3" />
+          <input name="threshold" type="number" step="0.01" value="${defaultThreshold || ''}" />
           <button class="primary" type="submit">保存规则</button>
         </form>
         ${state.alerts.map((rule) => `
@@ -974,12 +985,28 @@ export function mountApp(root: HTMLElement) {
     });
     const form = root.querySelector<HTMLFormElement>('#alertForm');
     if (form) {
+      const syncThreshold = () => {
+        const kind = String((form.elements.namedItem('kind') as HTMLSelectElement | null)?.value || 'price_above');
+        const [indexKey, symbol] = String((form.elements.namedItem('target') as HTMLSelectElement | null)?.value || `${state.indexKey}:`).split(':');
+        const input = form.elements.namedItem('threshold') as HTMLInputElement | null;
+        if (!input) return;
+        const next = defaultAlertThreshold(kind, alertFormPrice(indexKey as IndexKey, symbol || null));
+        input.value = next ? String(next) : '';
+      };
+      (form.elements.namedItem('kind') as HTMLSelectElement | null)?.addEventListener('change', syncThreshold);
+      (form.elements.namedItem('target') as HTMLSelectElement | null)?.addEventListener('change', syncThreshold);
       form.onsubmit = (event) => {
         event.preventDefault();
         const data = new FormData(form);
         const [indexKey, symbol] = String(data.get('target') || 'sox:').split(':');
         const stock = symbol ? currentBoard()?.stocks.find((item) => item.symbol === symbol) || null : null;
-        addAlert(String(data.get('kind')) as AlertKind, indexKey as IndexKey, stock, Number(data.get('threshold')));
+        const threshold = Number(data.get('threshold'));
+        if (!Number.isFinite(threshold) || threshold <= 0) {
+          state.banner = '请填写有效阈值';
+          render();
+          return;
+        }
+        addAlert(String(data.get('kind')) as AlertKind, indexKey as IndexKey, stock, threshold);
       };
     }
     root.querySelectorAll<HTMLElement>('[data-action]').forEach((el) => {
