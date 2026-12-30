@@ -592,7 +592,8 @@ async function capturePreview() {
     capturedAtUtc: new Date().toISOString(),
     usedLiveApi: Boolean(lastSnapshot?.connected),
     dataMode: process.env.ZPW_DATA_MODE || 'live',
-    apiBaseUrl: settings.apiBaseUrl,
+    apiBaseUrl: process.env.ZPW_API_BASE_URL || settings.apiBaseUrl,
+    configuredApiBaseUrl: settings.apiBaseUrl,
     session: lastSnapshot?.session,
     sessionLabel: lastSnapshot?.sessionLabel,
     badge: lastSnapshot?.badge,
@@ -620,13 +621,14 @@ app.whenReady().then(async () => {
   alertsPath = alertsFile();
   watchlistPath = watchlistFile();
   settings = loadSettings(settingsPath);
-  if (process.env.ZPW_API_BASE_URL) {
-    settings = sanitizeSettings({ ...settings, apiBaseUrl: process.env.ZPW_API_BASE_URL });
-  }
+  const currentApiBaseUrl = () =>
+    process.env.ZPW_API_BASE_URL
+      ? sanitizeSettings({ apiBaseUrl: process.env.ZPW_API_BASE_URL }).apiBaseUrl
+      : settings.apiBaseUrl;
   alertStore = sanitizeStore(loadJson(alertsPath, { rules: [], log: [] }));
   watchlist = sanitizeWatchlist(loadJson(watchlistPath, []));
   currentBoard = settings.defaultBoard || 'sox';
-  apiClient = createApiClient(() => settings.apiBaseUrl);
+  apiClient = createApiClient(currentApiBaseUrl);
   registerIpc();
   createMainWindow();
   createMiniWindow();

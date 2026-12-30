@@ -986,37 +986,34 @@ window.__zpwOpenSettings = () => {
   els.settingsBackdrop.hidden = false;
 };
 window.__zpwSeedWatchlist = async () => {
-  if (!state.watchlist.length) {
-    const symbols = displayedStocks().map((item) => item.symbol);
-    const first = symbols.includes('NVDA') ? 'NVDA' : symbols[0] || 'NVDA';
-    const second = symbols.find((symbol) => symbol !== first) || 'AVGO';
-    state.watchlist = ZPW.toggleWatch(state.watchlist, 'sox', first);
-    state.watchlist = ZPW.toggleWatch(state.watchlist, 'sox', second);
-    await window.zpw.setWatchlist(state.watchlist);
-  }
+  const symbols = displayedStocks().map((item) => item.symbol);
+  const first = symbols.includes('NVDA') ? 'NVDA' : symbols[0] || 'NVDA';
+  const second = symbols.includes('TSM') && first !== 'TSM' ? 'TSM' : symbols.find((symbol) => symbol !== first) || 'AVGO';
+  state.watchlist = [];
+  state.watchlist = ZPW.toggleWatch(state.watchlist, 'sox', first);
+  state.watchlist = ZPW.toggleWatch(state.watchlist, 'sox', second);
+  await window.zpw.setWatchlist(state.watchlist);
   showView('watchlist');
 };
 window.__zpwSeedPreviewAlert = async () => {
-  if (!state.alerts.rules.length) {
-    state.alerts.rules = [
-      ZPW.sanitizeRule({
-        id: 'preview_sox_change',
-        targetType: 'index',
-        index: 'sox',
-        kind: 'change_pct',
-        threshold: 0.5
-      }),
-      ZPW.sanitizeRule({
-        id: 'preview_nvda_price',
-        targetType: 'stock',
-        index: 'sox',
-        symbol: 'NVDA',
-        kind: 'price_above',
-        threshold: 100
-      })
-    ];
-    state.alerts = await window.zpw.setAlerts(state.alerts);
-  }
+  state.alerts.rules = [
+    ZPW.sanitizeRule({
+      id: 'preview_sox_change',
+      targetType: 'index',
+      index: 'sox',
+      kind: 'change_pct',
+      threshold: 0.5
+    }),
+    ZPW.sanitizeRule({
+      id: 'preview_nvda_price',
+      targetType: 'stock',
+      index: 'sox',
+      symbol: 'NVDA',
+      kind: 'price_above',
+      threshold: 100
+    })
+  ];
+  state.alerts = await window.zpw.setAlerts(state.alerts);
   showView('alerts');
   return state.alerts.rules.length;
 };
