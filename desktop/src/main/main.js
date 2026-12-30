@@ -575,7 +575,11 @@ async function capturePreview() {
   await new Promise((resolve) => setTimeout(resolve, 600));
   await shot('audit2_brief.png');
 
-  await mainWindow.webContents.executeJavaScript('window.__zpwOpenSettings && window.__zpwOpenSettings()');
+  await mainWindow.webContents.executeJavaScript(`
+    window.__zpwOpenSettings && window.__zpwOpenSettings();
+    const banner = document.getElementById('alertBanner');
+    if (banner) banner.hidden = true;
+  `);
   await new Promise((resolve) => setTimeout(resolve, 400));
   await shot('audit2_settings.png');
 
