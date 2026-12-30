@@ -128,6 +128,8 @@ export interface StockKlinePayload {
   rows: KlineRow[];
   bounds: ChartBounds | null;
   warning?: string | null;
+  stale?: boolean;
+  partial?: boolean;
 }
 
 export interface DisplayQuote {

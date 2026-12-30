@@ -13,8 +13,18 @@ function joinUrl(base: string, path: string): string {
   return root ? `${root}${path}` : path;
 }
 
-async function requestJson(base: string, path: string): Promise<unknown> {
-  const response = await fetch(joinUrl(base, path), { cache: 'no-store' });
+async function requestJson(base: string, path: string, timeoutMs = 20000): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(joinUrl(base, path), { cache: 'no-store', signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw new Error('行情读取超时');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error =
@@ -27,11 +37,22 @@ async function requestJson(base: string, path: string): Promise<unknown> {
 }
 
 async function getJson(base: string, path: string): Promise<unknown> {
+  const timeoutMs = path.startsWith('/api/index-kline') || path.startsWith('/api/kline') ? 20000 : 12000;
+  const attempt = async (target: string) => {
+    try {
+      return await requestJson(target, path, timeoutMs);
+    } catch (err) {
+      if (err instanceof Error && err.message === '行情读取超时') {
+        return requestJson(target, path, timeoutMs);
+      }
+      throw err;
+    }
+  };
   try {
-    return await requestJson(base, path);
+    return await attempt(base);
   } catch (err) {
     if (base === '' && typeof window !== 'undefined' && !isNativeRuntime()) {
-      return requestJson(DEFAULT_API_BASE, path);
+      return attempt(DEFAULT_API_BASE);
     }
     throw err;
   }
@@ -61,11 +82,12 @@ export async function fetchStockKline(
   symbol: string,
   period: PeriodKey
 ): Promise<StockKlinePayload> {
-  const payload = await getJson(
-    base,
-    `/api/kline?index=${encodeURIComponent(index)}&symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}`
-  );
-  return normalizeStockKline(payload, symbol);
+  const path = `/api/kline?index=${encodeURIComponent(index)}&symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}`;
+  const first = normalizeStockKline(await getJson(base, path), symbol);
+  if (!first.stale) return first;
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  const second = normalizeStockKline(await getJson(base, path), symbol);
+  return second.rows.length ? second : first;
 }
 
 export async function fetchAllBoards(base: string): Promise<Record<IndexKey, BoardPayload>> {

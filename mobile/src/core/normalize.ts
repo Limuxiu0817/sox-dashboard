@@ -192,7 +192,9 @@ export function normalizeStockKline(raw: unknown, fallbackSymbol = ''): StockKli
     timezone: item.timezone == null ? undefined : String(item.timezone),
     rows,
     bounds: normalizeBounds(item.bounds),
-    warning: item.warning == null ? null : String(item.warning)
+    warning: item.warning == null ? null : String(item.warning),
+    stale: Boolean(item.stale),
+    partial: Boolean(item.partial)
   };
 }
 

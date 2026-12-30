@@ -96,6 +96,7 @@ export function mountApp(root: HTMLElement) {
   const previousQuotes = new Map<string, QuoteSnapshot>();
   let pollTimer = 0;
   let touchX = 0;
+  let viewSeq = 0;
   let swipeLocked = false;
   let springFrame = 0;
   const previewScrub = params.get('scrub');
@@ -135,55 +136,80 @@ export function mountApp(root: HTMLElement) {
   }
 
   async function refreshAll(silent = false) {
+    const seq = ++viewSeq;
+    const period = state.period;
+    const days = state.days;
     if (!silent) state.loading = true;
     try {
       const boards = await fetchAllBoards(state.settings.apiBase);
+      if (seq !== viewSeq) return;
       state.boards = boards;
       const klineJobs = INDEX_KEYS.filter((key) => key !== 'top10').map(async (key) => {
-        const payload = await fetchIndexKline(state.settings.apiBase, key, state.period, state.days);
-        state.klines[klineKey(key)] = payload;
+        try {
+          const payload = await fetchIndexKline(state.settings.apiBase, key, period, days);
+          if (seq !== viewSeq || state.period !== period || state.days !== days) return;
+          state.klines[klineKey(key, period, days)] = payload;
+        } catch (err) {
+          if (key === state.indexKey) throw err;
+        }
       });
-      if (state.indexKey !== 'top10') await Promise.all(klineJobs);
-      else await Promise.all(klineJobs);
+      await Promise.all(klineJobs);
+      if (seq !== viewSeq) return;
       state.error = '';
       await evaluateLiveAlerts();
     } catch (err) {
+      if (seq !== viewSeq) return;
       state.error = err instanceof Error ? err.message : '行情读取失败';
     } finally {
-      state.loading = false;
-      render();
-      applyPreviewScrub();
+      if (seq === viewSeq) {
+        state.loading = false;
+        if (!state.inspect.active) render();
+        else paintInspect();
+        applyPreviewScrub();
+      }
     }
   }
 
   async function refreshVisible() {
+    const seq = ++viewSeq;
+    const indexKey = state.indexKey;
+    const period = state.period;
+    const days = state.days;
+    const detailSymbol = state.detail?.stock.symbol;
+    const detailPeriod = state.detail?.period;
     try {
-      state.boards[state.indexKey] = await fetchBoard(state.settings.apiBase, state.indexKey);
-      if (state.indexKey !== 'top10') {
-        state.klines[klineKey()] = await fetchIndexKline(
-          state.settings.apiBase,
-          state.indexKey,
-          state.period,
-          state.days
-        );
+      const board = await fetchBoard(state.settings.apiBase, indexKey);
+      if (seq !== viewSeq || state.indexKey !== indexKey) return;
+      state.boards[indexKey] = board;
+      if (indexKey !== 'top10') {
+        const payload = await fetchIndexKline(state.settings.apiBase, indexKey, period, days);
+        if (seq !== viewSeq || state.indexKey !== indexKey || state.period !== period || state.days !== days) return;
+        state.klines[klineKey(indexKey, period, days)] = payload;
       }
-      if (state.detail) {
-        state.detail.kline = await fetchStockKline(
+      if (state.detail && detailSymbol && state.detail.stock.symbol === detailSymbol && state.detail.period === detailPeriod) {
+        const kline = await fetchStockKline(
           state.settings.apiBase,
           state.detail.indexKey,
-          state.detail.stock.symbol,
-          state.detail.period
+          detailSymbol,
+          detailPeriod!
         );
-        const latest = state.boards[state.detail.indexKey]?.stocks.find((item) => item.symbol === state.detail?.stock.symbol);
+        if (seq !== viewSeq || state.detail?.stock.symbol !== detailSymbol || state.detail.period !== detailPeriod) return;
+        state.detail.kline = kline;
+        const latest = state.boards[state.detail.indexKey]?.stocks.find((item) => item.symbol === detailSymbol);
         if (latest) state.detail.stock = latest;
       }
       await evaluateLiveAlerts();
       state.error = '';
     } catch (err) {
+      if (seq !== viewSeq) return;
       state.error = err instanceof Error ? err.message : '刷新失败';
     }
-    if (!state.inspect.active) render();
-    else paintInspect();
+    if (seq !== viewSeq) return;
+    if (state.inspect.active) {
+      const rows = currentDisplayRows();
+      if (rows.length) state.inspect = beginInspect(rows, currentDisplayBounds(), state.inspect.ratio);
+      paintInspect();
+    } else render();
   }
 
   async function evaluateLiveAlerts() {
@@ -238,11 +264,15 @@ export function mountApp(root: HTMLElement) {
   }
 
   async function openDetail(indexKey: IndexKey, stock: StockRow) {
-    state.detail = { indexKey, stock, period: state.period, kline: null };
+    const period = state.period;
+    state.detail = { indexKey, stock, period, kline: null };
     render();
     try {
-      state.detail.kline = await fetchStockKline(state.settings.apiBase, indexKey, stock.symbol, state.detail.period);
+      const kline = await fetchStockKline(state.settings.apiBase, indexKey, stock.symbol, period);
+      if (state.detail?.stock.symbol !== stock.symbol || state.detail.period !== period) return;
+      state.detail.kline = kline;
     } catch (err) {
+      if (state.detail?.stock.symbol !== stock.symbol) return;
       state.error = err instanceof Error ? err.message : '个股分时读取失败';
     }
     render();
@@ -591,7 +621,7 @@ export function mountApp(root: HTMLElement) {
         <div class="bars">${ranked?.leaders.map((row) => bar(row, 'up')).join('') || '<div class="empty">暂无正贡献</div>'}</div>
         <div class="section-title"><h2>拖累榜</h2><span class="tiny">负贡献 pct</span></div>
         <div class="bars">${ranked?.laggards.map((row) => bar(row, 'down')).join('') || '<div class="empty">暂无负贡献</div>'}</div>
-        <p class="tiny">贡献 = 指数权重 × 个股涨跌幅。点数贡献按当前指数点位折算。</p>
+        <p class="tiny">贡献 = 指数权重 × 个股涨跌幅，单位为百分点。</p>
       </div>
     `;
   }
@@ -708,7 +738,7 @@ export function mountApp(root: HTMLElement) {
           ${PERIOD_KEYS.map((key) => `<button class="chip ${key === period ? 'active' : ''}" data-detail-period="${key}">${PERIOD_NAMES[key]}</button>`).join('')}
         </div>
         <section class="chart-card">
-          <div class="chart-toolbar"><span>VWAP · 长按查价</span>${chartModeToggle()}</div>
+          <div class="chart-toolbar"><span>${kline?.stale ? '数据延迟 · ' : ''}${kline?.warning ? `${kline.warning} · ` : ''}VWAP · 长按查价</span>${chartModeToggle()}</div>
           <div class="chart-wrap"><canvas id="detailChart"></canvas><div class="crosshair-tip" id="detailTip" hidden></div></div>
         </section>
         <div class="panel">
@@ -904,14 +934,16 @@ export function mountApp(root: HTMLElement) {
       el.onclick = () => {
         state.period = el.dataset.period as PeriodKey;
         state.days = 1;
-        refreshVisible();
+        state.inspect = createInspectState();
+        refreshAll(true);
       };
     });
     root.querySelectorAll<HTMLElement>('[data-days]').forEach((el) => {
       el.onclick = () => {
         state.days = Number(el.dataset.days);
         state.period = 'full';
-        refreshVisible();
+        state.inspect = createInspectState();
+        refreshAll(true);
       };
     });
     root.querySelectorAll<HTMLElement>('[data-sort]').forEach((el) => {
@@ -1018,9 +1050,13 @@ export function mountApp(root: HTMLElement) {
     root.querySelectorAll<HTMLElement>('[data-detail-period]').forEach((el) => {
       el.onclick = async () => {
         if (!state.detail) return;
-        state.detail.period = el.dataset.detailPeriod as PeriodKey;
+        const symbol = state.detail.stock.symbol;
+        const period = el.dataset.detailPeriod as PeriodKey;
+        state.detail.period = period;
         render();
-        state.detail.kline = await fetchStockKline(state.settings.apiBase, state.detail.indexKey, state.detail.stock.symbol, state.detail.period);
+        const kline = await fetchStockKline(state.settings.apiBase, state.detail.indexKey, symbol, period);
+        if (state.detail?.stock.symbol !== symbol || state.detail.period !== period) return;
+        state.detail.kline = kline;
         render();
       };
     });

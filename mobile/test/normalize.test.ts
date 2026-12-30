@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { normalizeBoardPayload, normalizeIndexKline, normalizeStock, sortStocks } from '../src/core/normalize';
+import { normalizeBoardPayload, normalizeIndexKline, normalizeStock, normalizeStockKline, sortStocks } from '../src/core/normalize';
 
 describe('API normalization', () => {
   it('normalizes board payload stocks and weight metadata', () => {
@@ -46,6 +46,19 @@ describe('API normalization', () => {
     assert.equal(kline.rows[0].ts, 1);
     assert.equal(kline.regularClose, 21000);
     assert.equal(kline.tradingDay, false);
+  });
+
+  it('keeps stock kline stale and warning flags', () => {
+    const payload = normalizeStockKline({
+      ok: true,
+      symbol: 'nvda',
+      stale: true,
+      warning: '港股没有美股盘前、盘后或夜盘，请查看盘中或全天',
+      rows: [{ ts: 1, close: 10 }]
+    });
+    assert.equal(payload.symbol, 'NVDA');
+    assert.equal(payload.stale, true);
+    assert.match(payload.warning || '', /港股/);
   });
 
   it('sorts by change, weight and market cap', () => {

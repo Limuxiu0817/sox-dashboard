@@ -254,6 +254,7 @@ body.red-up { --up: #ff5964; --down: #1fc07f; }
 }
 
 .stock-list { padding: 0 16px 88px; display: flex; flex-direction: column; gap: 8px; }
+button.stock-row, button.heat-cell { text-align: left; }
 .stock-row, .watch-row, .alert-row, .contrib-row {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -294,6 +295,7 @@ body.red-up { --up: #ff5964; --down: #1fc07f; }
 .tabbar .ico { font-size: 16px; }
 
 .panel { padding: 0 16px 88px; }
+.panel .hero { margin-left: 0; margin-right: 0; }
 .section-title {
   display: flex;
   justify-content: space-between;

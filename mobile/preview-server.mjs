@@ -50,7 +50,12 @@ async function proxyApi(req, res) {
     return;
   }
   try {
-    const upstream = await fetch(target, { method: 'GET', cache: 'no-store' });
+    let upstream;
+    try {
+      upstream = await fetch(target, { method: 'GET', cache: 'no-store' });
+    } catch {
+      upstream = await fetch(target, { method: 'GET', cache: 'no-store' });
+    }
     const body = Buffer.from(await upstream.arrayBuffer());
     res.writeHead(upstream.status, {
       'Content-Type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',

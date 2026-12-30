@@ -17,14 +17,14 @@ export function renderShareCard(model: ShareCardModel, colorMode: ColorMode): st
   ctx.strokeStyle = 'rgba(55, 223, 160, 0.35)';
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.moveTo(120, 250);
-  ctx.bezierCurveTo(280, 120, 420, 120, 540, 250);
-  ctx.bezierCurveTo(660, 380, 800, 380, 960, 250);
+  ctx.moveTo(120, 78);
+  ctx.bezierCurveTo(280, 28, 420, 28, 540, 78);
+  ctx.bezierCurveTo(660, 128, 800, 128, 960, 78);
   ctx.stroke();
 
   ctx.fillStyle = '#e8fff6';
   ctx.font = '700 72px sans-serif';
-  ctx.fillText(model.title, 80, 160);
+  ctx.fillText(model.title, 80, 214);
   ctx.fillStyle = '#8fb8ad';
   ctx.font = '32px sans-serif';
   ctx.fillText(model.subtitle, 80, 320);
