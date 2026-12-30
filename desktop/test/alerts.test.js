@@ -1,6 +1,6 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { sanitizeRule, evaluateAlerts, recordPrices } = require('../src/shared/alerts');
+const { sanitizeRule, evaluateAlerts, recordPrices, defaultThreshold } = require('../src/shared/alerts');
 
 const snapshot = {
   session: 'closed',
@@ -15,6 +15,13 @@ const snapshot = {
 };
 
 describe('price and volatility alerts', () => {
+  it('uses kind-specific default thresholds so index price alerts are not 3', () => {
+    assert.equal(defaultThreshold('price_above', 'index'), 10000);
+    assert.equal(defaultThreshold('price_above', 'stock'), 100);
+    assert.equal(defaultThreshold('change_pct', 'index'), 3);
+    assert.equal(sanitizeRule({ kind: 'price_above', targetType: 'index' }).threshold, 10000);
+  });
+
   it('fires change-percent rules against official closed-market quotes', () => {
     const rule = sanitizeRule({
       targetType: 'index',

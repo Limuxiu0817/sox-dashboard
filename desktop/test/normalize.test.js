@@ -44,4 +44,19 @@ describe('API normalization', () => {
     assert.equal(kline.rows[1].regularClosePoint, true);
     assert.equal(computeVwap(kline.rows), 11);
   });
+
+  it('preserves stock kline stale and partial flags from the latest API', () => {
+    const { normalizeStockKline } = require('../src/shared/normalize');
+    const payload = normalizeStockKline({
+      ok: true,
+      symbol: 'LSCC',
+      rows: [{ ts: 1, close: 10 }],
+      stale: true,
+      partial: true,
+      warning: '分时数据暂不可用，请稍后重试'
+    });
+    assert.equal(payload.stale, true);
+    assert.equal(payload.partial, true);
+    assert.equal(payload.warning, '分时数据暂不可用，请稍后重试');
+  });
 });

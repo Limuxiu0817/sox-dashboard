@@ -72,7 +72,7 @@
       ctx.stroke();
       ctx.restore();
       ctx.fillStyle = muted;
-      ctx.fillText('昨收', width - 42, Math.max(12, y - 4));
+      ctx.fillText('昨收', pad.left + 4, Math.max(12, y - 6));
     }
 
     ctx.beginPath();
@@ -117,6 +117,8 @@
       ctx.lineTo(width - pad.right, y);
       ctx.stroke();
       ctx.restore();
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillText('VWAP', pad.left + 4, Math.min(height - 4, y + 12));
     }
 
     const points = valid.map((row) => ({ ...row, x: xAt(row.ts), y: yAt(row.close) }));

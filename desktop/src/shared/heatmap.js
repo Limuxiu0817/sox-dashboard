@@ -43,7 +43,8 @@
         placed.push({ ...item, x, y: rect.y, w, h: rowHeight });
         x += w;
       }
-      return { placed, next: { x: rect.x, y: rect.y + rowHeight, w: rect.w, h: rect.h - rowHeight, area: rect.area } };
+      const nextH = Math.max(0, rect.h - rowHeight);
+      return { placed, next: { x: rect.x, y: rect.y + rowHeight, w: rect.w, h: nextH, area: rect.w * nextH } };
     }
     const rowWidth = (sum / rect.area) * rect.w;
     let y = rect.y;
@@ -52,7 +53,8 @@
       placed.push({ ...item, x: rect.x, y, w: rowWidth, h });
       y += h;
     }
-    return { placed, next: { x: rect.x + rowWidth, y: rect.y, w: rect.w - rowWidth, h: rect.h, area: rect.area } };
+    const nextW = Math.max(0, rect.w - rowWidth);
+    return { placed, next: { x: rect.x + rowWidth, y: rect.y, w: nextW, h: rect.h, area: nextW * rect.h } };
   }
 
   function squarify(items, x, y, w, h) {
@@ -94,12 +96,13 @@
     );
     const cells = [];
     for (const sector of sectorRects) {
+      const labelH = sector.h >= 18 && sector.w >= 36 ? 14 : 0;
       const inner = squarify(
         sector.stocks.map((stock) => ({ ...stock, size: stock.size })),
         sector.x + 1,
-        sector.y + 14,
+        sector.y + labelH,
         Math.max(1, sector.w - 2),
-        Math.max(1, sector.h - 15)
+        Math.max(1, sector.h - labelH - 1)
       );
       cells.push({ type: 'sector', sector: sector.sector, x: sector.x, y: sector.y, w: sector.w, h: sector.h });
       for (const cell of inner) {

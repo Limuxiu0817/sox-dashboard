@@ -23,6 +23,9 @@ const state = {
   stockKline: null,
   hoverIndexX: null,
   hoverStockX: null,
+  indexRequestId: 0,
+  stockRequestId: 0,
+  periodManual: false,
   watchlist: [],
   alerts: { rules: [], log: [] },
   unreadAlerts: 0,
@@ -208,8 +211,13 @@ function renderNotice() {
     session: data?.session,
     multiDay: state.days > 1
   });
-  els.marketNotice.hidden = !text;
-  els.marketNotice.textContent = text;
+  const flags = [];
+  if (state.indexKline?.stale) flags.push('指数分时为延迟数据');
+  if (state.indexKline?.partial) flags.push('指数分时不完整');
+  if (state.indexKline?.error) flags.push(state.indexKline.error);
+  const notice = [text, ...flags].filter(Boolean).join(' · ');
+  els.marketNotice.hidden = !notice;
+  els.marketNotice.textContent = notice;
 }
 
 function hoverChange(price, preClose) {
@@ -332,6 +340,12 @@ function renderInspector() {
   els.inspHigh.textContent = ZPW.formatPrice(result.high ?? quote.high);
   els.inspLow.textContent = ZPW.formatPrice(result.low ?? quote.low);
   els.stockChartEmpty.hidden = Boolean(state.stockKline?.rows?.length);
+  if (!state.stockKline?.rows?.length) {
+    els.stockChartEmpty.textContent = state.stockKline?.error || state.stockKline?.warning || '该时段暂无个股分时';
+  } else if (state.stockKline?.stale || state.stockKline?.partial) {
+    els.stockChartEmpty.hidden = false;
+    els.stockChartEmpty.textContent = state.stockKline.partial ? '个股分时不完整，显示已有数据' : '个股分时为延迟数据';
+  }
   if (result.nearest) {
     els.stockTooltip.hidden = false;
     els.stockTooltip.style.left = `${Math.min(result.nearest.x + 8, 180)}px`;
@@ -462,7 +476,7 @@ function renderAlerts() {
         <td>${KIND_NAMES[rule.kind] || rule.kind}</td>
         <td>${rule.threshold}</td>
         <td>${Math.round(rule.cooldownMs / 1000)} 秒</td>
-        <td><button type="button" data-del="${rule.id}">删除</button></td>
+        <td><button class="ghost-btn" type="button" data-del="${rule.id}">删除</button></td>
       `;
       els.alertRulesBody.appendChild(tr);
     }
@@ -473,7 +487,7 @@ function renderAlerts() {
   } else {
     for (const item of state.alerts.log.slice(0, 30)) {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${new Date(item.ts).toLocaleString('zh-CN')} · ${item.title} · ${item.body}</td>`;
+      tr.innerHTML = `<td>${ZPW.formatBeijingDateTime(item.ts)} 北京时间 · ${item.title} · ${item.body}</td>`;
       els.alertLogBody.appendChild(tr);
     }
   }
@@ -537,15 +551,22 @@ async function loadIndexKline() {
     state.indexKline = null;
     return;
   }
+  const requestId = ++state.indexRequestId;
+  const board = state.board;
+  const period = state.period;
+  const days = state.days;
   try {
-    state.indexKline = await window.zpw.fetchIndexKline({
-      index: state.board,
-      period: state.period,
-      days: state.days,
+    const payload = await window.zpw.fetchIndexKline({
+      index: board,
+      period,
+      days,
       fast: true
     });
+    if (requestId !== state.indexRequestId || board !== state.board || period !== state.period || days !== state.days) return;
+    state.indexKline = payload;
   } catch (error) {
-    state.indexKline = { ok: false, error: error.message, rows: [], period: state.period, days: state.days };
+    if (requestId !== state.indexRequestId) return;
+    state.indexKline = { ok: false, error: error.message, rows: [], period, days };
   }
 }
 
@@ -554,13 +575,20 @@ async function loadStockKline() {
     state.stockKline = null;
     return;
   }
+  const requestId = ++state.stockRequestId;
+  const symbol = state.selected;
+  const period = state.inspectorPeriod;
+  const board = state.board;
   try {
-    state.stockKline = await window.zpw.fetchKline({
-      index: state.board,
-      symbol: state.selected,
-      period: state.inspectorPeriod
+    const payload = await window.zpw.fetchKline({
+      index: board,
+      symbol,
+      period
     });
+    if (requestId !== state.stockRequestId || symbol !== state.selected || period !== state.inspectorPeriod) return;
+    state.stockKline = payload;
   } catch (error) {
+    if (requestId !== state.stockRequestId) return;
     state.stockKline = { ok: false, error: error.message, rows: [] };
   }
 }
@@ -572,6 +600,12 @@ async function selectStock(symbol, index) {
     await loadIndexKline();
   }
   state.selected = symbol;
+  if (['pre', 'regular', 'post', 'overnight', 'full'].includes(state.period)) {
+    state.inspectorPeriod = state.period;
+    document.querySelectorAll('#inspPeriodSeg button').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.period === state.inspectorPeriod);
+    });
+  }
   els.shell.classList.remove('inspector-collapsed');
   await loadStockKline();
   renderAll();
@@ -586,8 +620,9 @@ async function toggleStar(symbol, index = state.board) {
 async function switchBoard(board) {
   state.board = board;
   state.view = 'board';
+  state.periodManual = false;
   const data = currentData();
-  state.period = ZPW.chooseDefaultPeriod(board, data?.session);
+  state.period = ZPW.chooseDefaultPeriod(board, data?.session || state.snapshot?.session);
   document.querySelectorAll('#periodSeg button').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.period === state.period);
   });
@@ -667,6 +702,7 @@ function bindUi() {
     const button = event.target.closest('button[data-period]');
     if (!button) return;
     state.period = button.dataset.period;
+    state.periodManual = true;
     document.querySelectorAll('#periodSeg button').forEach((btn) => btn.classList.toggle('active', btn === button));
     await loadIndexKline();
     renderAll();
@@ -772,6 +808,18 @@ function bindUi() {
     const item = event.target.closest('li[data-symbol]');
     if (item) selectStock(item.dataset.symbol);
   });
+  document.getElementById('alertKind').addEventListener('change', () => {
+    const kind = document.getElementById('alertKind').value;
+    const targetType = document.getElementById('alertTargetType').value;
+    document.getElementById('alertThreshold').value = String(ZPW.defaultThreshold(kind, targetType));
+  });
+  document.getElementById('alertTargetType').addEventListener('change', () => {
+    const kind = document.getElementById('alertKind').value;
+    const targetType = document.getElementById('alertTargetType').value;
+    if (kind === 'price_above' || kind === 'price_below') {
+      document.getElementById('alertThreshold').value = String(ZPW.defaultThreshold(kind, targetType));
+    }
+  });
   document.getElementById('alertForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const rule = ZPW.sanitizeRule({
@@ -869,6 +917,15 @@ async function boot() {
     if (snapshot.currentBoard && snapshot.currentBoard !== state.board && state.view === 'board') {
       state.board = snapshot.currentBoard;
     }
+    if (!state.periodManual) {
+      const nextPeriod = ZPW.chooseDefaultPeriod(state.board, snapshot.session || currentData()?.session);
+      if (nextPeriod !== state.period) {
+        state.period = nextPeriod;
+        document.querySelectorAll('#periodSeg button').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.period === state.period);
+        });
+      }
+    }
     const bundle = currentBundle();
     if (state.board !== 'top10' && state.days === 1 && bundle.kline && state.period === (bundle.kline.period || state.period)) {
       if (!state.indexKline || state.indexKline.period === bundle.kline.period) state.indexKline = bundle.kline;
@@ -893,6 +950,31 @@ window.__zpwSelectFirstStock = async () => {
 };
 window.__zpwInspectorReady = () => Boolean(state.selected && state.stockKline?.rows?.length);
 window.__zpwOpenView = (view) => showView(view);
+window.__zpwSetPeriod = async (period, days = 1) => {
+  state.period = period;
+  state.days = days;
+  state.periodManual = true;
+  document.querySelectorAll('#periodSeg button').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.period === period);
+  });
+  document.querySelectorAll('#daySeg button').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.days) === days);
+  });
+  showView('board');
+  await loadIndexKline();
+  renderAll();
+};
+window.__zpwOpenSettings = () => {
+  fillSettingsForm();
+  els.settingsBackdrop.hidden = false;
+};
+window.__zpwSeedWatchlist = async () => {
+  if (!state.watchlist.length) {
+    state.watchlist = ZPW.toggleWatch(state.watchlist, 'sox', displayedStocks()[0]?.symbol || 'LSCC');
+    await window.zpw.setWatchlist(state.watchlist);
+  }
+  showView('watchlist');
+};
 window.__zpwSeedPreviewAlert = async () => {
   if (!state.alerts.rules.length) {
     state.alerts.rules = [

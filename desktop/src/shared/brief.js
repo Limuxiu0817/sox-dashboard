@@ -12,25 +12,27 @@
     return Number.isFinite(value) ? value.toFixed(2) : '--';
   }
 
-  function boardLine(key, board) {
+  function boardLine(key, board, period) {
     const quote = board?.displayQuote || {};
     const data = board?.data || {};
-    return `${key.toUpperCase()} ${formatPrice(quote.price)} ${formatPct(quote.changePct)} · 涨 ${data.stocks ? data.stocks.filter((s) => (s.full?.changePct || 0) > 0).length : '--'} / 跌 ${data.stocks ? data.stocks.filter((s) => (s.full?.changePct || 0) < 0).length : '--'}`;
+    const session = period || 'full';
+    return `${key.toUpperCase()} ${formatPrice(quote.price)} ${formatPct(quote.changePct)} · 涨 ${data.stocks ? data.stocks.filter((s) => ((s[session] || s.full)?.changePct || 0) > 0).length : '--'} / 跌 ${data.stocks ? data.stocks.filter((s) => ((s[session] || s.full)?.changePct || 0) < 0).length : '--'}`;
   }
 
   function buildSessionBrief(snapshot, contributionApi) {
     const session = snapshot?.sessionLabel || '休市';
     const badge = snapshot?.badge || session;
+    const period = ['pre', 'regular', 'post', 'overnight', 'full'].includes(snapshot?.session) ? snapshot.session : 'full';
     const lines = [
       `零点波动 · ${session}盯盘简报`,
       `口径 ${badge}`,
-      boardLine('sox', snapshot?.boards?.sox),
-      boardLine('ndx', snapshot?.boards?.ndx),
-      boardLine('ai', snapshot?.boards?.ai)
+      boardLine('sox', snapshot?.boards?.sox, period),
+      boardLine('ndx', snapshot?.boards?.ndx, period),
+      boardLine('ai', snapshot?.boards?.ai, period)
     ];
     const soxStocks = snapshot?.boards?.sox?.data?.stocks || [];
     const ranked = contributionApi?.rankContributions
-      ? contributionApi.rankContributions(soxStocks, 'full')
+      ? contributionApi.rankContributions(soxStocks, period)
       : { topLeaders: [], topLaggards: [] };
     if (ranked.topLeaders[0]) {
       lines.push(`SOX 最大拉升 ${ranked.topLeaders[0].symbol} ${formatPct(ranked.topLeaders[0].changePct)} · 贡献 ${ranked.topLeaders[0].contribution.toFixed(3)}`);

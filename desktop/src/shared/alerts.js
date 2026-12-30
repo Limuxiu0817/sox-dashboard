@@ -11,6 +11,11 @@
     return `alert_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   }
 
+  function defaultThreshold(kind, targetType) {
+    if (kind === 'change_pct' || kind === 'surge' || kind === 'plunge') return 3;
+    return targetType === 'stock' ? 100 : 10000;
+  }
+
   function sanitizeRule(input) {
     const source = input && typeof input === 'object' ? input : {};
     const kind = ALERT_KINDS.includes(source.kind) ? source.kind : 'change_pct';
@@ -23,7 +28,7 @@
       index: ['sox', 'ndx', 'ai', 'top10'].includes(source.index) ? source.index : 'sox',
       symbol: targetType === 'stock' ? String(source.symbol || '').toUpperCase() : '',
       kind,
-      threshold: Number.isFinite(threshold) ? threshold : kind === 'change_pct' ? 3 : 1.5,
+      threshold: Number.isFinite(threshold) ? threshold : defaultThreshold(kind, targetType),
       cooldownMs: Math.max(15000, Number(source.cooldownMs) || DEFAULT_COOLDOWN_MS),
       lastTriggeredAt: Number.isFinite(source.lastTriggeredAt) ? source.lastTriggeredAt : null
     };
@@ -153,6 +158,7 @@
     ALERT_KINDS,
     DEFAULT_COOLDOWN_MS,
     SURGE_WINDOW_MS,
+    defaultThreshold,
     createId,
     sanitizeRule,
     sanitizeStore,

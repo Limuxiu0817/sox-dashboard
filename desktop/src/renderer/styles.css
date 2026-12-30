@@ -106,7 +106,7 @@ body {
 .contrib-lists li { cursor: pointer; margin: 4px 0; }
 .alerts-panel { padding: 10px; gap: 8px; }
 .alert-form { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0; }
-.alert-form input, .alert-form select, .alert-form button, .brief-copy button, .star-btn {
+.alert-form input, .alert-form select, .alert-form button, .brief-copy button, .star-btn, .ghost-btn {
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 6px 8px;
 }
 .star-btn { border: 0; background: transparent; color: #ffbf4a; cursor: pointer; }

@@ -149,6 +149,8 @@
       rows: Array.isArray(payload.rows) ? payload.rows.map(normalizeKlineRow).filter(Boolean) : [],
       bounds: payload.bounds || null,
       warning: payload.warning || '',
+      stale: Boolean(payload.stale),
+      partial: Boolean(payload.partial),
       error: payload.error || null
     };
   }

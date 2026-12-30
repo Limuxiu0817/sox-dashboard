@@ -1,6 +1,6 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { formatPrice, formatPct, formatWeight, formatMarketCap, formatChangeValue, metricClass } = require('../src/shared/format');
+const { formatPrice, formatPct, formatWeight, formatMarketCap, formatChangeValue, metricClass, formatBeijingDateTime } = require('../src/shared/format');
 
 describe('format helpers', () => {
   it('formats prices, percents and empty values like the web client', () => {
@@ -16,5 +16,6 @@ describe('format helpers', () => {
     assert.equal(metricClass(0.1), 'positive');
     assert.equal(metricClass(-0.1), 'negative');
     assert.equal(metricClass(0), 'flat');
+    assert.match(formatBeijingDateTime(Date.UTC(2026, 11, 29, 22, 23, 0)), /2026\/12\/30/);
   });
 });

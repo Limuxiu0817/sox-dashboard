@@ -32,4 +32,28 @@ describe('session brief', () => {
     assert.equal(brief.leaders[0].symbol, 'NVDA');
     assert.equal(brief.laggards[0].symbol, 'AVGO');
   });
+
+  it('counts overnight breadth from the active session rather than full-day quotes', () => {
+    const brief = buildSessionBrief(
+      {
+        session: 'overnight',
+        sessionLabel: '夜盘',
+        badge: '夜盘',
+        boards: {
+          sox: {
+            displayQuote: { price: 9720, changePct: 0.8 },
+            data: {
+              stocks: [
+                { symbol: 'AAA', indexWeight: 0.1, overnight: { changePct: 1.2 }, full: { changePct: -1 } },
+                { symbol: 'BBB', indexWeight: 0.1, overnight: { changePct: -0.4 }, full: { changePct: 2 } }
+              ]
+            }
+          }
+        }
+      },
+      contribution
+    );
+    assert.match(brief.text, /涨 1 \/ 跌 1/);
+    assert.equal(brief.leaders[0].symbol, 'AAA');
+  });
 });

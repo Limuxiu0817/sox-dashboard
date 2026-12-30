@@ -505,73 +505,22 @@ async function capturePreview() {
     if (chart) chart.dispatchEvent(new MouseEvent('mouseleave'));
   `);
   await new Promise((resolve) => setTimeout(resolve, 800));
-  const mainShot = await mainWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_main_terminal_sox.png'), mainShot.toPNG());
+  const shot = async (name) => {
+    const image = await mainWindow.webContents.capturePage();
+    fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, name), image.toPNG());
+  };
+  await shot('audit_main_default.png');
 
-  await mainWindow.webContents.executeJavaScript(`
-    document.querySelectorAll('.workspace').forEach((node) => { node.hidden = true; });
-    const heatmapView = document.getElementById('heatmapView');
-    if (heatmapView) heatmapView.hidden = false;
-    window.__zpwOpenView && window.__zpwOpenView('heatmap');
-    window.dispatchEvent(new Event('resize'));
-  `);
-  await waitFor(async () => {
-    try {
-      return await mainWindow.webContents.executeJavaScript(
-        'Boolean(window.__zpwHeatmapReady && window.__zpwHeatmapReady()) && !document.getElementById("heatmapView").hidden && document.getElementById("boardView").hidden'
-      );
-    } catch {
-      return false;
-    }
-  }, 10000);
-  await new Promise((resolve) => setTimeout(resolve, 800));
-  const heatmapShot = await mainWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_heatmap_sized.png'), heatmapShot.toPNG());
+  await mainWindow.webContents.executeJavaScript('window.__zpwSetPeriod && window.__zpwSetPeriod("full", 1)');
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  await shot('audit_full_1d.png');
 
-  await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("contribution")');
-  await new Promise((resolve) => setTimeout(resolve, 600));
-  const contributionShot = await mainWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_contribution_full.png'), contributionShot.toPNG());
+  await mainWindow.webContents.executeJavaScript('window.__zpwSetPeriod && window.__zpwSetPeriod("full", 3)');
+  await new Promise((resolve) => setTimeout(resolve, 1800));
+  await shot('audit_full_3d.png');
 
-  await mainWindow.webContents.executeJavaScript('window.__zpwSeedPreviewAlert && window.__zpwSeedPreviewAlert()');
-  await waitFor(async () => {
-    try {
-      return await mainWindow.webContents.executeJavaScript(
-        'document.querySelectorAll("#alertRulesBody tr td").length > 1'
-      );
-    } catch {
-      return false;
-    }
-  }, 8000);
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  const alertsShot = await mainWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_alerts_full.png'), alertsShot.toPNG());
-
-  await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("brief")');
-  await waitFor(async () => {
-    try {
-      return await mainWindow.webContents.executeJavaScript('Boolean(window.__zpwBriefReady && window.__zpwBriefReady())');
-    } catch {
-      return false;
-    }
-  }, 8000);
-  await new Promise((resolve) => setTimeout(resolve, 600));
-  const briefShot = await mainWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_brief_share_card_full.png'), briefShot.toPNG());
-  const cardDataUrl = await mainWindow.webContents.executeJavaScript(
-    'document.getElementById("shareCard") && document.getElementById("shareCard").toDataURL("image/png")'
-  );
-  if (cardDataUrl) {
-    fs.writeFileSync(
-      path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_share_card.png'),
-      Buffer.from(String(cardDataUrl).replace(/^data:image\/png;base64,/, ''), 'base64')
-    );
-  }
-
-  await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("board")');
-  await mainWindow.webContents.executeJavaScript(`
-    window.__zpwSelectFirstStock && window.__zpwSelectFirstStock();
-  `);
+  await mainWindow.webContents.executeJavaScript('window.__zpwSetPeriod && window.__zpwSetPeriod("overnight", 1)');
+  await mainWindow.webContents.executeJavaScript('window.__zpwSelectFirstStock && window.__zpwSelectFirstStock()');
   await waitFor(async () => {
     try {
       return await mainWindow.webContents.executeJavaScript(
@@ -582,25 +531,66 @@ async function capturePreview() {
     }
   }, 15000);
   await new Promise((resolve) => setTimeout(resolve, 800));
-  const inspectorShot = await mainWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_stock_inspector.png'), inspectorShot.toPNG());
+  await shot('audit_stock_detail.png');
+
+  await mainWindow.webContents.executeJavaScript('window.__zpwSeedWatchlist && window.__zpwSeedWatchlist()');
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await shot('audit_watchlist.png');
+
+  await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("heatmap")');
+  await waitFor(async () => {
+    try {
+      return await mainWindow.webContents.executeJavaScript('Boolean(window.__zpwHeatmapReady && window.__zpwHeatmapReady())');
+    } catch {
+      return false;
+    }
+  }, 10000);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  await shot('audit_heatmap.png');
+
+  await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("contribution")');
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  await shot('audit_contribution.png');
+
+  await mainWindow.webContents.executeJavaScript('window.__zpwSeedPreviewAlert && window.__zpwSeedPreviewAlert()');
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await shot('audit_alerts.png');
+
+  await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("brief")');
+  await waitFor(async () => {
+    try {
+      return await mainWindow.webContents.executeJavaScript('Boolean(window.__zpwBriefReady && window.__zpwBriefReady())');
+    } catch {
+      return false;
+    }
+  }, 8000);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  await shot('audit_brief.png');
+
+  await mainWindow.webContents.executeJavaScript('window.__zpwOpenSettings && window.__zpwOpenSettings()');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await shot('audit_settings.png');
 
   showMiniWindow();
   await waitFor(() => miniWindow && miniWindow.isVisible(), 5000);
   await new Promise((resolve) => setTimeout(resolve, 800));
   const miniShot = await miniWindow.webContents.capturePage();
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_mini_ticker.png'), miniShot.toPNG());
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'audit_mini.png'), miniShot.toPNG());
 
   const report = {
+    version: '2.0.0-preview',
+    commit: process.env.ZPW_AUDIT_COMMIT || '',
+    capturedAtUtc: new Date().toISOString(),
     usedLiveApi: Boolean(lastSnapshot?.connected),
+    dataMode: 'live',
     apiBaseUrl: settings.apiBaseUrl,
     session: lastSnapshot?.session,
+    sessionLabel: lastSnapshot?.sessionLabel,
     badge: lastSnapshot?.badge,
     soxQuote: lastSnapshot?.boards?.sox?.displayQuote || null,
-    soxRegularClose: lastSnapshot?.boards?.sox?.kline?.regularClose ?? null,
     soxApiPrice: lastSnapshot?.boards?.sox?.kline?.price ?? null
   };
-  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'desktop_v2_preview_report.json'), `${JSON.stringify(report, null, 2)}\n`);
+  fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'audit_report.json'), `${JSON.stringify(report, null, 2)}\n`);
   quitting = true;
   app.quit();
 }
