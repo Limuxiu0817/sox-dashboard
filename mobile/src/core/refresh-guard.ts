@@ -39,13 +39,3 @@ export function defaultAlertThreshold(kind: string, price: number | null | undef
   const factor = kind === 'price_below' ? 0.97 : 1.03;
   return Number((base * factor).toFixed(base >= 100 ? 2 : 3));
 }
-
-export function alertReferencePrice(
-  kind: string,
-  indexPrice: number | null | undefined,
-  stockPrice: number | null | undefined
-): number | null {
-  if (kind === 'change_pct' || kind === 'spike') return null;
-  const price = Number(stockPrice ?? indexPrice);
-  return Number.isFinite(price) && price > 0 ? price : null;
-}

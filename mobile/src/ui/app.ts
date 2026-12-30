@@ -5,7 +5,7 @@ import { boardContributionSummary } from '../core/contribution';
 import { formatChange, formatMarketCap, formatPct, formatPrice, formatWeight, metricClass } from '../core/format';
 import { buildHeatmap, groupHeatmap, heatColor } from '../core/heatmap';
 import { sortStocks, stockQuote } from '../core/normalize';
-import { acceptResponse, defaultAlertThreshold } from '../core/refresh-guard';
+import { acceptResponse, defaultAlertThreshold, missingBriefKlineKeys } from '../core/refresh-guard';
 import { indexQuote, sessionBadge } from '../core/replay';
 import {
   DEFAULT_TICK_COUNT,
@@ -199,6 +199,10 @@ export function mountApp(root: HTMLElement) {
         const latest = state.boards[state.detail.indexKey]?.stocks.find((item) => item.symbol === detailSymbol);
         if (latest) state.detail.stock = latest;
       }
+      if (state.tab === 'brief') {
+        await refreshBriefKlines(seq, period, days);
+        if (seq !== viewSeq) return;
+      }
       await evaluateLiveAlerts();
       state.error = '';
     } catch (err) {
@@ -250,10 +254,27 @@ export function mountApp(root: HTMLElement) {
     }, wait);
   }
 
+  async function refreshBriefKlines(seq: number, period: PeriodKey, days: number) {
+    const missing = missingBriefKlineKeys(Object.keys(state.klines), INDEX_KEYS, period, days);
+    const keys = missing.length
+      ? missing.map((key) => key.split(':')[0] as IndexKey)
+      : INDEX_KEYS.filter((key) => key !== 'top10');
+    await Promise.all(keys.map(async (key) => {
+      try {
+        const payload = await fetchIndexKline(state.settings.apiBase, key, period, days);
+        if (!acceptResponse(seq, viewSeq, { period, days }, { period: state.period, days: state.days })) return;
+        state.klines[klineKey(key, period, days)] = payload;
+      } catch {
+        // Keep the last brief curve if one index fails.
+      }
+    }));
+  }
+
   function setTab(tab: TabKey) {
     state.tab = tab;
     haptic();
     render();
+    if (tab === 'brief') refreshVisible();
   }
 
   function setIndex(indexKey: IndexKey) {
