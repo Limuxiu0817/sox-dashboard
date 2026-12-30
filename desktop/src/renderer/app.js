@@ -111,6 +111,12 @@ const els = {
   shareCard: document.getElementById('shareCard')
 };
 
+function readableError(error) {
+  const text = String(error?.message || error || '读取失败');
+  if (/fetch failed|Connect Timeout|ECONNRESET|network/i.test(text)) return '行情接口暂时连不上，请稍后重试';
+  return text.replace(/^Error invoking remote method '[^']+':\s*/i, '');
+}
+
 function applyTheme(settings) {
   document.body.classList.toggle('theme-cn', settings?.colorConvention === 'cn');
   document.body.classList.toggle('theme-us', settings?.colorConvention !== 'cn');
@@ -566,7 +572,7 @@ async function loadIndexKline() {
     state.indexKline = payload;
   } catch (error) {
     if (requestId !== state.indexRequestId) return;
-    state.indexKline = { ok: false, error: error.message, rows: [], period, days };
+    state.indexKline = { ok: false, error: readableError(error), rows: [], period, days };
   }
 }
 
@@ -589,7 +595,7 @@ async function loadStockKline() {
     state.stockKline = payload;
   } catch (error) {
     if (requestId !== state.stockRequestId) return;
-    state.stockKline = { ok: false, error: error.message, rows: [] };
+    state.stockKline = { ok: false, error: readableError(error), rows: [] };
   }
 }
 
