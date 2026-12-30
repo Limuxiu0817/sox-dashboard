@@ -1,4 +1,5 @@
 import { type ChartMode } from '../core/candles';
+import { chartRatioForTs, dayDividerTimestamps, rowIndexForChartRatio } from '../core/chart-axis';
 import { formatEtClock, formatPct, formatPrice } from '../core/format';
 import { inspectChangePct } from '../core/stock-quote';
 import type { ChartBounds, ColorMode, KlineRow } from '../core/types';
@@ -66,9 +67,7 @@ export function drawMarketChart(
   const min = Math.min(...ranges, ...extras, options.preClose ?? Infinity);
   const max = Math.max(...ranges, ...extras, options.preClose ?? -Infinity);
   const span = Math.max(0.0001, max - min);
-  const start = bounds?.start ?? rows[0].ts;
-  const end = bounds?.end ?? rows[rows.length - 1].ts;
-  const xOf = (ts: number) => pad.l + ((ts - start) / Math.max(1, end - start)) * plotW;
+  const xOf = (ts: number) => pad.l + chartRatioForTs(ts, rows, bounds) * plotW;
   const yOf = (price: number) => pad.t + (1 - (price - min) / span) * plotH;
 
   ctx.strokeStyle = 'rgba(148, 173, 196, 0.12)';
@@ -79,6 +78,20 @@ export function drawMarketChart(
     ctx.moveTo(pad.l, y);
     ctx.lineTo(width - pad.r, y);
     ctx.stroke();
+  }
+
+  for (const ts of dayDividerTimestamps(rows)) {
+    const x = xOf(ts);
+    ctx.save();
+    ctx.globalAlpha = 0.72;
+    ctx.strokeStyle = 'rgba(184, 195, 209, 0.85)';
+    ctx.lineWidth = 0.9;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(x, pad.t);
+    ctx.lineTo(x, height - pad.b);
+    ctx.stroke();
+    ctx.restore();
   }
 
   if (options.preClose && Number.isFinite(options.preClose)) {
@@ -208,24 +221,13 @@ export function hitTestChart(
   const padL = 8;
   const padR = 8;
   const plotW = rect.width - padL - padR;
-  const start = bounds?.start ?? rows[0].ts;
-  const end = bounds?.end ?? rows[rows.length - 1].ts;
   const ratio = Math.min(1, Math.max(0, (x - padL) / Math.max(1, plotW)));
-  const target = start + ratio * (end - start);
-  let best = 0;
-  let bestDist = Infinity;
-  rows.forEach((row, index) => {
-    const dist = Math.abs(row.ts - target);
-    if (dist < bestDist) {
-      best = index;
-      bestDist = dist;
-    }
-  });
+  const best = rowIndexForChartRatio(rows, bounds, ratio);
   const row = rows[best];
   const changePct = inspectChangePct(row.close, preClose);
   return {
     row,
-    x: padL + ((row.ts - start) / Math.max(1, end - start)) * plotW,
+    x: padL + chartRatioForTs(row.ts, rows, bounds) * plotW,
     y: 0,
     changePct
   };

@@ -80,12 +80,15 @@ body.red-up { --up: #ff5964; --down: #1fc07f; }
 .badge {
   display: inline-flex;
   align-items: center;
+  flex: 0 1 auto;
+  max-width: 52%;
   padding: 4px 10px;
   border-radius: 999px;
   background: #12352b;
   color: var(--brand);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
 }
 .badge.live { background: #123226; color: #3dd59a; }
 .quote { margin-top: 10px; display: flex; align-items: flex-end; gap: 10px; }
@@ -166,6 +169,8 @@ body.red-up { --up: #ff5964; --down: #1fc07f; }
 .badge.inspect {
   background: #2a2414;
   color: #f5b942;
+  font-size: 11px;
+  padding: 4px 8px;
 }
 .scrubber {
   display: grid;
@@ -176,12 +181,19 @@ body.red-up { --up: #ff5964; --down: #1fc07f; }
   touch-action: none;
   user-select: none;
 }
+.scrubber.multi {
+  grid-template-columns: 68px 1fr 68px;
+  gap: 6px;
+}
 .scrub-time {
   color: #9eb0bc;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
+  line-height: 1.15;
+  white-space: nowrap;
 }
+.scrubber.multi .scrub-time { font-size: 10px; }
 .scrub-time:last-child { text-align: right; }
 .scrub-track {
   position: relative;

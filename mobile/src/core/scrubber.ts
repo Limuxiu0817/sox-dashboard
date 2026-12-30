@@ -1,3 +1,4 @@
+import { chartRatioForTs, rowIndexForChartRatio } from './chart-axis';
 import { formatPrice } from './format';
 import { indexQuote } from './replay';
 import type { ChartBounds, DisplayQuote, IndexKlinePayload, KlineRow } from './types';
@@ -31,8 +32,21 @@ export function crossedDetent(previousTick: number | null, nextTick: number): bo
   return previousTick != null && previousTick !== nextTick;
 }
 
-export function sessionTimeLabel(ts: number | null | undefined): string {
-  if (!Number.isFinite(ts as number)) return '--:--';
+export function sessionDateLabel(ts: number | null | undefined, dayKey?: string | null): string {
+  if (dayKey && /^\d{4}-(\d{2})-(\d{2})$/.test(dayKey)) return `${dayKey.slice(5, 7)}/${dayKey.slice(8, 10)}`;
+  if (!Number.isFinite(ts as number)) return '';
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date(ts as number));
+  const month = parts.find((part) => part.type === 'month')?.value || '';
+  const day = parts.find((part) => part.type === 'day')?.value || '';
+  return month && day ? `${month}/${day}` : '';
+}
+
+export function sessionTimeLabel(ts: number | null | undefined, multiDay = false, dayKey?: string | null): string {
+  if (!Number.isFinite(ts as number)) return multiDay ? '--/-- --:--' : '--:--';
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/New_York',
     hour: '2-digit',
@@ -41,36 +55,28 @@ export function sessionTimeLabel(ts: number | null | undefined): string {
   }).formatToParts(new Date(ts as number));
   const hour = parts.find((part) => part.type === 'hour')?.value || '--';
   const minute = parts.find((part) => part.type === 'minute')?.value || '--';
-  return `${hour}:${minute}`;
+  const clock = `${hour}:${minute}`;
+  if (!multiDay) return clock;
+  const date = sessionDateLabel(ts, dayKey);
+  return date ? `${date} ${clock}` : clock;
 }
 
-export function inspectClockLabel(ts: number | null | undefined): string {
-  return `回看 ${sessionTimeLabel(ts)} 美东`;
+export function inspectClockLabel(
+  ts: number | null | undefined,
+  options: { multiDay?: boolean; dayKey?: string | null } = {}
+): string {
+  return `回看 ${sessionTimeLabel(ts, Boolean(options.multiDay), options.dayKey)} 美东`;
 }
 
 export function rowIndexForRatio(rows: KlineRow[], bounds: ChartBounds | null, ratio: number): number {
-  if (!rows.length) return -1;
-  const start = bounds?.start ?? rows[0].ts;
-  const end = bounds?.end ?? rows[rows.length - 1].ts;
-  const target = start + clampRatio(ratio) * Math.max(1, end - start);
-  let best = 0;
-  let bestDist = Infinity;
-  rows.forEach((row, index) => {
-    const dist = Math.abs(row.ts - target);
-    if (dist < bestDist) {
-      best = index;
-      bestDist = dist;
-    }
-  });
-  return best;
+  return rowIndexForChartRatio(rows, bounds, ratio);
 }
 
 export function ratioForRow(rows: KlineRow[], bounds: ChartBounds | null, rowIndex: number): number {
   if (!rows.length || rowIndex < 0) return 1;
-  const start = bounds?.start ?? rows[0].ts;
-  const end = bounds?.end ?? rows[rows.length - 1].ts;
-  const ts = rows[Math.min(rows.length - 1, rowIndex)]?.ts ?? end;
-  return clampRatio((ts - start) / Math.max(1, end - start));
+  const ts = rows[Math.min(rows.length - 1, rowIndex)]?.ts;
+  if (!Number.isFinite(ts)) return 1;
+  return chartRatioForTs(ts, rows, bounds);
 }
 
 export function inspectQuote(

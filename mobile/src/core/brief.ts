@@ -27,11 +27,17 @@ function breadth(board: BoardPayload | null, period: PeriodKey) {
   let flat = 0;
   for (const stock of stocks) {
     const change = stockQuote(stock, period).changePct;
-    if (change == null || change === 0) flat += 1;
+    if (change == null) continue;
+    if (change === 0) flat += 1;
     else if (change > 0) up += 1;
     else down += 1;
   }
   return { up, down, flat, total: stocks.length };
+}
+
+function breadthLabel(stats: { up: number; down: number; flat: number; total: number }) {
+  if (!stats.total || stats.up + stats.down + stats.flat === 0) return '涨 -- · 跌 -- · 平 --';
+  return `涨 ${stats.up} · 跌 ${stats.down} · 平 ${stats.flat} / ${stats.total}`;
 }
 
 export function generateSessionBrief(
@@ -54,10 +60,18 @@ export function generateSessionBrief(
     const ranked = item.board ? boardContributionSummary(item.board.stocks, period, item.kline, item.board.session) : null;
     const leader = ranked?.leaders[0];
     const laggard = ranked?.laggards[0];
+    const multiDay = Boolean(item.kline?.multiDay) || Number(item.kline?.days) > 1;
+    const klineBreadthMissing = multiDay && (item.kline?.advances == null || item.kline?.declines == null);
     lines.push(
       `${INDEX_SHORT[item.indexKey]} ${INDEX_NAMES[item.indexKey]} ${formatPrice(quote.price)} ${formatChange(quote.changeValue)} / ${formatPct(quote.changePct)}`
     );
-    lines.push(`  涨 ${stats.up} · 跌 ${stats.down} · 平 ${stats.flat} / ${stats.total}`);
+    lines.push(
+      klineBreadthMissing
+        ? '  涨 -- · 跌 --'
+        : item.kline?.advances != null && item.kline?.declines != null
+          ? `  涨 ${item.kline.advances} · 跌 ${item.kline.declines}`
+          : `  ${breadthLabel(stats)}`
+    );
     if (leader) lines.push(`  拉升 ${leader.symbol} ${formatPct(leader.changePct)} 贡献 ${leader.contributionPct.toFixed(3)}pct`);
     if (laggard) lines.push(`  拖累 ${laggard.symbol} ${formatPct(laggard.changePct)} 贡献 ${laggard.contributionPct.toFixed(3)}pct`);
   }

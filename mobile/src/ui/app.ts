@@ -2,7 +2,8 @@ import { fetchAllBoards, fetchBoard, fetchIndexKline, fetchStockKline } from '..
 import { createRule, evaluateRules, snapshotsFromBoard, type QuoteSnapshot } from '../core/alerts';
 import { buildShareCardModel, generateSessionBrief } from '../core/brief';
 import { boardContributionSummary } from '../core/contribution';
-import { formatChange, formatMarketCap, formatPct, formatPrice, formatWeight, metricClass } from '../core/format';
+import { formatChange, formatInteger, formatMarketCap, formatPct, formatPrice, formatWeight, metricClass } from '../core/format';
+import { isMultiDaySeries } from '../core/chart-axis';
 import { buildHeatmap, groupHeatmap, heatColor } from '../core/heatmap';
 import { sortStocks, stockQuote } from '../core/normalize';
 import { displayStockQuote, stockQuoteBasis } from '../core/stock-quote';
@@ -122,6 +123,13 @@ export function mountApp(root: HTMLElement) {
 
   function currentDisplayBounds() {
     return state.detail?.kline?.bounds || currentKline()?.bounds || null;
+  }
+
+  function currentMultiDay() {
+    const payload = state.detail?.kline || currentKline();
+    const days = payload && 'days' in payload ? payload.days : state.days;
+    const multiDay = payload && 'multiDay' in payload ? payload.multiDay : state.days > 1;
+    return isMultiDaySeries(currentDisplayRows(), days, multiDay);
   }
 
   function chartModeToggle() {
@@ -352,7 +360,10 @@ export function mountApp(root: HTMLElement) {
   function heroBadge() {
     const board = currentBoard();
     const kline = currentKline();
-    if (state.inspect.active) return inspectClockLabel(currentInspectRow()?.ts);
+    if (state.inspect.active) {
+      const row = currentInspectRow();
+      return inspectClockLabel(row?.ts, { multiDay: currentMultiDay(), dayKey: row?.dayKey });
+    }
     return sessionBadge({ session: board?.session, sessionLabel: board?.sessionLabel, payload: kline });
   }
 
@@ -376,8 +387,8 @@ export function mountApp(root: HTMLElement) {
           <div class="chg ${metricClass(quote.changePct)}" id="heroChange">${state.indexKey === 'top10' ? '按总市值排序' : `${formatChange(quote.changeValue)}  ${formatPct(quote.changePct)}`}</div>
         </div>
         <div class="meta-grid">
-          <div><b>上涨</b><strong>${kline?.advances ?? '--'}</strong></div>
-          <div><b>下跌</b><strong>${kline?.declines ?? '--'}</strong></div>
+          <div><b>上涨</b><strong>${formatInteger(kline?.advances)}</strong></div>
+          <div><b>下跌</b><strong>${formatInteger(kline?.declines)}</strong></div>
           <div><b>昨收</b><strong>${formatPrice(quote.preClose)}</strong></div>
           <div><b>权重</b><strong>${(board?.indexWeightMeta?.weightDate || '--').slice(5)}</strong></div>
         </div>
@@ -388,15 +399,16 @@ export function mountApp(root: HTMLElement) {
   function renderScrubber() {
     const rows = state.detail?.kline?.rows || currentKline()?.rows || [];
     const bounds = currentDisplayBounds();
-    const start = sessionTimeLabel(rows[0]?.ts ?? bounds?.start);
-    const end = sessionTimeLabel(rows.at(-1)?.ts ?? bounds?.end);
+    const multiDay = currentMultiDay();
+    const start = sessionTimeLabel(rows[0]?.ts ?? bounds?.start, multiDay);
+    const end = sessionTimeLabel(rows.at(-1)?.ts ?? bounds?.end, multiDay);
     const ticks = Array.from({ length: DEFAULT_TICK_COUNT }, (_, index) => {
       const major = index % 6 === 0;
       return `<i class="${major ? 'major' : 'minor'}" style="left:${(index / (DEFAULT_TICK_COUNT - 1)) * 100}%"></i>`;
     }).join('');
     const ratio = state.inspect.active ? state.inspect.ratio : 1;
     return `
-      <div class="scrubber" id="timeScrubber" data-no-swipe data-view="scrubber">
+      <div class="scrubber ${multiDay ? 'multi' : ''}" id="timeScrubber" data-no-swipe data-view="scrubber">
         <span class="scrub-time" id="scrubStart">${start}</span>
         <div class="scrub-track">
           <div class="scrub-rail"></div>

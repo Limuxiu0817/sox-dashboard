@@ -46,6 +46,8 @@ describe('API normalization', () => {
     assert.equal(kline.rows[0].ts, 1);
     assert.equal(kline.regularClose, 21000);
     assert.equal(kline.tradingDay, false);
+    assert.equal(normalizeIndexKline({ advances: null, declines: null, rows: [] }).advances, null);
+    assert.equal(normalizeIndexKline({ advances: null, declines: null, rows: [] }).declines, null);
   });
 
   it('keeps stock kline stale and warning flags', () => {

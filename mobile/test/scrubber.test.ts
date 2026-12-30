@@ -60,6 +60,10 @@ describe('mechanical time scrubber', () => {
     assert.equal(looked.price, 9880);
     assert.notEqual(looked.price, live.price);
     assert.match(inspectClockLabel(payload.rows[inspecting.rowIndex].ts), /^回看 \d{2}:\d{2} 美东$/);
+    assert.match(
+      inspectClockLabel(Date.UTC(2026, 11, 24, 4, 0), { multiDay: true, dayKey: '2026-12-24' }),
+      /^回看 12\/24 \d{2}:\d{2} 美东$/
+    );
     const released = endInspect();
     assert.equal(released.active, false);
     const restored = liveQuote(payload, 'closed');
@@ -70,5 +74,6 @@ describe('mechanical time scrubber', () => {
   it('formats session edge clocks in Eastern Time', () => {
     assert.equal(sessionTimeLabel(null), '--:--');
     assert.match(sessionTimeLabel(Date.UTC(2026, 11, 24, 14, 35)), /^\d{2}:\d{2}$/);
+    assert.equal(sessionTimeLabel(Date.UTC(2026, 11, 24, 1, 0), true), '12/23 20:00');
   });
 });
