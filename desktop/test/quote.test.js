@@ -7,7 +7,8 @@ const {
   indexQuote,
   formatMarketNotice,
   chooseDefaultPeriod,
-  pollIntervalMs
+  pollIntervalMs,
+  resolveIndexBreadth
 } = require('../src/shared/quote');
 
 const closedFull = {
@@ -66,5 +67,17 @@ describe('closed-market quote semantics', () => {
     assert.equal(pollIntervalMs({ session: 'regular', liveMs: 1500 }), 1500);
     assert.equal(pollIntervalMs({ session: 'closed' }), 10000);
     assert.equal(pollIntervalMs({ session: 'regular', hidden: true }), 15000);
+  });
+
+  it('shows missing multi-day breadth as empty instead of current constituent counts', () => {
+    const breadth = resolveIndexBreadth(
+      { multiDay: true, days: 3, advances: null, declines: null, unchanged: null },
+      [{ full: { changePct: 1 } }, { full: { changePct: -1 } }],
+      'full',
+      3
+    );
+    assert.equal(breadth.advances, null);
+    assert.equal(breadth.declines, null);
+    assert.equal(breadth.unchanged, null);
   });
 });

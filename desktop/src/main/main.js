@@ -509,6 +509,25 @@ async function capturePreview() {
     const image = await mainWindow.webContents.capturePage();
     fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, name), image.toPNG());
   };
+  if (process.env.ZPW_AUDIT_ONLY === 'full3d') {
+    await mainWindow.webContents.executeJavaScript('window.__zpwSetPeriod && window.__zpwSetPeriod("full", 3)');
+    await new Promise((resolve) => setTimeout(resolve, 1800));
+    await shot('audit4_full_3d.png');
+    const report = {
+      version: '2.0.0-preview',
+      commit: process.env.ZPW_AUDIT_COMMIT || '',
+      capturedAtUtc: new Date().toISOString(),
+      dataMode: process.env.ZPW_DATA_MODE || 'live',
+      apiBaseUrl: process.env.ZPW_API_BASE_URL || settings.apiBaseUrl,
+      session: lastSnapshot?.session,
+      days: 3,
+      period: 'full'
+    };
+    fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'audit4_report.json'), `${JSON.stringify(report, null, 2)}\n`);
+    quitting = true;
+    app.quit();
+    return;
+  }
   await shot('audit3_main_default.png');
 
   await mainWindow.webContents.executeJavaScript('window.__zpwSetPeriod && window.__zpwSetPeriod("full", 1)');

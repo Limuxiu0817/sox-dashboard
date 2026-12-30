@@ -31,6 +31,34 @@
     return `${Number(month)}月${Number(day)}日`;
   }
 
+  function resolveIndexBreadth(kline, stocks, period, days) {
+    if (days > 1 || kline?.multiDay) {
+      return {
+        advances: Number.isFinite(kline?.advances) ? kline.advances : null,
+        declines: Number.isFinite(kline?.declines) ? kline.declines : null,
+        unchanged: Number.isFinite(kline?.unchanged) ? kline.unchanged : null
+      };
+    }
+    if (kline && Number.isFinite(kline.advances)) {
+      return {
+        advances: kline.advances,
+        declines: kline.declines,
+        unchanged: kline.unchanged
+      };
+    }
+    let advances = 0;
+    let declines = 0;
+    let unchanged = 0;
+    for (const stock of stocks || []) {
+      const change = stock?.[period]?.changePct ?? stock?.full?.changePct;
+      if (!Number.isFinite(change)) continue;
+      if (change > 0) advances += 1;
+      else if (change < 0) declines += 1;
+      else unchanged += 1;
+    }
+    return { advances, declines, unchanged };
+  }
+
   function formatMarketNotice(payload, options = {}) {
     if (options.multiDay && options.session === 'closed') {
       return CLOSED_REPLAY_WARNING;
@@ -119,6 +147,7 @@
     replayAnchor,
     replayDateLabel,
     formatMarketNotice,
+    resolveIndexBreadth,
     isReplay,
     replayBadge,
     sessionBadgeText,

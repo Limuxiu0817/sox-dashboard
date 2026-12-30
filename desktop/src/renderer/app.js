@@ -202,7 +202,12 @@ function renderKpis() {
   els.kpiAmp.textContent = Number.isFinite(kline?.amplitude) ? `${kline.amplitude.toFixed(2)}%` : '--';
   els.kpiYearHigh.textContent = ZPW.formatPrice(kline?.week52High);
   els.kpiYearLow.textContent = ZPW.formatPrice(kline?.week52Low);
-  const breadth = kline && Number.isFinite(kline.advances) ? kline : breadthFromStocks(data?.stocks, state.period);
+  const breadth =
+    state.days > 1 || kline?.multiDay
+      ? ZPW.resolveIndexBreadth(kline, data?.stocks, state.period, state.days)
+      : kline && Number.isFinite(kline.advances)
+        ? kline
+        : breadthFromStocks(data?.stocks, state.period);
   els.kpiAdv.textContent = ZPW.formatInteger(breadth.advances);
   els.kpiDec.textContent = ZPW.formatInteger(breadth.declines);
   els.kpiUnch.textContent = ZPW.formatInteger(breadth.unchanged);
@@ -244,7 +249,8 @@ function drawIndex() {
     baselineLabel: '昨收',
     bounds: kline?.bounds,
     vwap,
-    hoverX: state.hoverIndexX
+    hoverX: state.hoverIndexX,
+    multiDay: state.days > 1 || Boolean(kline?.multiDay)
   });
   els.indexHighMark.textContent = ZPW.formatPrice(result.high);
   els.indexLowMark.textContent = ZPW.formatPrice(result.low);
