@@ -35,6 +35,8 @@ export function drawMarketChart(
     crosshairIndex?: number | null;
     dark?: boolean;
     mode?: ChartMode;
+    axes?: boolean;
+    multiDay?: boolean;
   }
 ) {
   const dpr = window.devicePixelRatio || 1;
@@ -54,7 +56,7 @@ export function drawMarketChart(
     return;
   }
 
-  const pad = { l: 8, r: 8, t: 12, b: 18 };
+  const pad = options.axes ? { l: 54, r: 12, t: 16, b: 28 } : { l: 8, r: 8, t: 12, b: 18 };
   const plotW = width - pad.l - pad.r;
   const plotH = height - pad.t - pad.b;
   const candleMode = options.mode === 'candle';
@@ -78,6 +80,29 @@ export function drawMarketChart(
     ctx.moveTo(pad.l, y);
     ctx.lineTo(width - pad.r, y);
     ctx.stroke();
+  }
+
+  if (options.axes) {
+    ctx.fillStyle = '#8aa0ad';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'right';
+    for (let i = 0; i < 4; i += 1) {
+      const value = max - (span / 3) * i;
+      const y = pad.t + (plotH / 3) * i;
+      ctx.fillText(formatPrice(value), pad.l - 6, y + 4);
+    }
+    ctx.textAlign = 'center';
+    const tickCount = options.multiDay ? 4 : 5;
+    for (let i = 0; i < tickCount; i += 1) {
+      const ratio = i / (tickCount - 1);
+      const index = rowIndexForChartRatio(rows, bounds, ratio);
+      const row = rows[index];
+      if (!row) continue;
+      const label = options.multiDay ? formatEtClock(row.ts) : formatEtClock(row.ts).slice(6);
+      const x = xOf(row.ts);
+      ctx.fillText(label, Math.min(width - 28, Math.max(pad.l + 16, x)), height - 8);
+    }
+    ctx.textAlign = 'left';
   }
 
   for (const ts of dayDividerTimestamps(rows)) {
@@ -213,13 +238,14 @@ export function hitTestChart(
   rows: KlineRow[],
   bounds: ChartBounds | null,
   clientX: number,
-  preClose?: number | null
+  preClose?: number | null,
+  axes = false
 ): ChartHit | null {
   if (!rows.length) return null;
   const rect = canvas.getBoundingClientRect();
   const x = clientX - rect.left;
-  const padL = 8;
-  const padR = 8;
+  const padL = axes ? 54 : 8;
+  const padR = axes ? 12 : 8;
   const plotW = rect.width - padL - padR;
   const ratio = Math.min(1, Math.max(0, (x - padL) / Math.max(1, plotW)));
   const best = rowIndexForChartRatio(rows, bounds, ratio);

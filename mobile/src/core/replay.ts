@@ -51,6 +51,50 @@ export function replayFullDay(payload: Pick<IndexKlinePayload, 'period' | 'multi
   return isReplay(session, payload) && payload.period === 'full' && !payload.multiDay && !(Number(payload.days) > 1);
 }
 
+export function multiDayFullDay(payload: Pick<IndexKlinePayload, 'period' | 'multiDay' | 'days'> | null): boolean {
+  return Boolean(payload && payload.period === 'full' && (payload.multiDay || Number(payload.days) > 1));
+}
+
+export function indexQuoteBasis(
+  payload: Pick<IndexKlinePayload, 'period' | 'multiDay' | 'days' | 'tradingDay'> | null,
+  session?: string | null,
+  inspecting = false
+): string {
+  if (inspecting || !payload) return '';
+  if (replayFullDay(payload, session)) return '官方收盘';
+  if (isReplay(session, payload) && multiDayFullDay(payload)) return '全天结束价';
+  return '';
+}
+
+export function chooseDefaultPeriod(indexKey: string, session?: string | null): 'pre' | 'regular' | 'post' | 'overnight' | 'full' {
+  if (indexKey === 'top10') return 'full';
+  if (session === 'pre' || session === 'regular' || session === 'post' || session === 'overnight' || session === 'full') {
+    return session;
+  }
+  return 'full';
+}
+
+export function alertsPausedForSession(session?: string | null, marketOpen?: boolean | null): boolean {
+  return session === 'closed' || marketOpen === false;
+}
+
+export function formatEtStamp(input?: string | number | null, now = Date.now()): string {
+  if (typeof input === 'string' && input.trim()) {
+    return input.includes('美东') ? input : `美东 ${input}`;
+  }
+  const ts = typeof input === 'number' && Number.isFinite(input) ? input : now;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(new Date(ts));
+  const get = (type: string) => parts.find((part) => part.type === type)?.value || '--';
+  return `美东 ${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
+}
+
 export function indexQuote(
   payload: IndexKlinePayload | null,
   session?: string | null,

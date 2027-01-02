@@ -1,6 +1,6 @@
 import { formatChange, formatPct, formatPrice } from './format';
 import { boardContributionSummary } from './contribution';
-import { indexQuote, replayBadge, isReplay } from './replay';
+import { formatEtStamp, indexQuote, replayBadge, isReplay } from './replay';
 import { stockQuote } from './normalize';
 import type { BoardPayload, IndexKey, IndexKlinePayload, PeriodKey } from './types';
 import { INDEX_NAMES, INDEX_SHORT, PERIOD_NAMES } from './types';
@@ -72,10 +72,12 @@ export function generateSessionBrief(
           ? `  涨 ${item.kline.advances} · 跌 ${item.kline.declines}`
           : `  ${breadthLabel(stats)}`
     );
-    if (leader) lines.push(`  拉升 ${leader.symbol} ${formatPct(leader.changePct)} 贡献 ${leader.contributionPct.toFixed(3)}pct`);
-    if (laggard) lines.push(`  拖累 ${laggard.symbol} ${formatPct(laggard.changePct)} 贡献 ${laggard.contributionPct.toFixed(3)}pct`);
+    if (leader) lines.push(`  拉升 ${leader.symbol} ${formatPct(leader.changePct)} 贡献 ${leader.contributionPct.toFixed(3)} 百分点`);
+    if (laggard) lines.push(`  拖累 ${laggard.symbol} ${formatPct(laggard.changePct)} 贡献 ${laggard.contributionPct.toFixed(3)} 百分点`);
   }
 
+  const stamp = formatEtStamp(first?.board?.etTime, now);
+  lines.push(closed ? `行情时间：${replay || '休市回放'} · 采样 ${stamp}` : `行情时间：${stamp}`);
   if (replay) lines.push(`休市口径：${replay}，全天主值对齐官方收盘价。`);
   lines.push('行情仅供观察，不构成投资建议。');
 
@@ -93,6 +95,7 @@ export interface ShareCardModel {
   title: string;
   subtitle: string;
   badge: string;
+  stamp: string;
   rows: Array<{ label: string; price: string; change: string; changePct: number | null }>;
   footer: string;
 }
@@ -101,10 +104,12 @@ export function buildShareCardModel(boards: BoardBriefInput[], period: PeriodKey
   const first = boards[0];
   const closed = isReplay(first?.board?.session, first?.kline);
   const badge = closed ? replayBadge(first?.kline) : first?.board?.sessionLabel || PERIOD_NAMES[period];
+  const stamp = formatEtStamp(first?.board?.etTime);
   return {
     title: '零点波动',
     subtitle: `${PERIOD_NAMES[period]}行情速览`,
     badge,
+    stamp: closed ? `${badge} · 采样 ${stamp}` : stamp,
     rows: boards.map((item) => {
       const quote = indexQuote(item.kline, item.board?.session);
       return {

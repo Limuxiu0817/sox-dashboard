@@ -120,6 +120,14 @@ export interface IndexKlinePayload {
   warning: string | null;
 }
 
+export interface StockMetaPayload {
+  ok: boolean;
+  symbol: string;
+  high: number | null;
+  low: number | null;
+  source: string | null;
+}
+
 export interface StockKlinePayload {
   ok: boolean;
   symbol: string;

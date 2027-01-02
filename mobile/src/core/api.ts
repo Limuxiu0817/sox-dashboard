@@ -1,5 +1,6 @@
 import { normalizeBoardPayload, normalizeIndexKline, normalizeStockKline } from './normalize';
-import type { BoardPayload, IndexKey, IndexKlinePayload, PeriodKey, StockKlinePayload } from './types';
+import type { BoardPayload, IndexKey, IndexKlinePayload, PeriodKey, StockKlinePayload, StockMetaPayload } from './types';
+import { finite } from './format';
 import { preferFreshKline, shouldRetryStale } from './refresh-guard';
 import { defaultApiBase, isNativeRuntime } from './runtime';
 import { DEFAULT_API_BASE } from './types';
@@ -89,6 +90,24 @@ export async function fetchStockKline(
   await new Promise((resolve) => setTimeout(resolve, 900));
   const second = normalizeStockKline(await getJson(base, path), symbol);
   return preferFreshKline(first, second);
+}
+
+export function normalizeStockMeta(raw: unknown, fallbackSymbol = ''): StockMetaPayload {
+  const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const high = finite(item.high);
+  const low = finite(item.low);
+  return {
+    ok: item.ok !== false,
+    symbol: String(item.symbol || fallbackSymbol).toUpperCase(),
+    high: high != null && high > 0 ? high : null,
+    low: low != null && low > 0 ? low : null,
+    source: item.source == null ? null : String(item.source)
+  };
+}
+
+export async function fetchStockMeta(base: string, symbol: string): Promise<StockMetaPayload> {
+  const payload = await getJson(base, `/api/meta?symbol=${encodeURIComponent(symbol)}`);
+  return normalizeStockMeta(payload, symbol);
 }
 
 export async function fetchAllBoards(base: string): Promise<Record<IndexKey, BoardPayload>> {

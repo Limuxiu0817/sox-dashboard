@@ -27,14 +27,17 @@ export function renderShareCard(model: ShareCardModel, colorMode: ColorMode): st
   ctx.fillText(model.title, 80, 214);
   ctx.fillStyle = '#8fb8ad';
   ctx.font = '32px sans-serif';
-  ctx.fillText(model.subtitle, 80, 320);
+  ctx.fillText(model.subtitle, 80, 300);
+  ctx.fillStyle = '#d7e6ef';
+  ctx.font = '28px sans-serif';
+  ctx.fillText(model.stamp, 80, 348);
 
   ctx.fillStyle = '#12352b';
-  roundRect(ctx, 80, 360, 280, 64, 32);
+  roundRect(ctx, 80, 372, 280, 64, 32);
   ctx.fill();
   ctx.fillStyle = '#37dfa0';
   ctx.font = '600 28px sans-serif';
-  ctx.fillText(model.badge, 108, 402);
+  ctx.fillText(model.badge, 108, 414);
 
   model.rows.forEach((row, index) => {
     const y = 500 + index * 180;

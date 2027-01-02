@@ -1,4 +1,4 @@
-import { fetchAllBoards, fetchBoard, fetchIndexKline, fetchStockKline } from '../core/api';
+import { fetchAllBoards, fetchBoard, fetchIndexKline, fetchStockKline, fetchStockMeta } from '../core/api';
 import { createRule, evaluateRules, snapshotsFromBoard, type QuoteSnapshot } from '../core/alerts';
 import { buildShareCardModel, generateSessionBrief } from '../core/brief';
 import { boardContributionSummary } from '../core/contribution';
@@ -8,7 +8,7 @@ import { buildHeatmap, groupHeatmap, heatColor } from '../core/heatmap';
 import { sortStocks, stockQuote } from '../core/normalize';
 import { displayStockQuote, stockQuoteBasis } from '../core/stock-quote';
 import { acceptResponse, defaultAlertThreshold, missingBriefKlineKeys } from '../core/refresh-guard';
-import { indexQuote, sessionBadge } from '../core/replay';
+import { alertsPausedForSession, chooseDefaultPeriod, indexQuote, indexQuoteBasis, sessionBadge } from '../core/replay';
 import {
   DEFAULT_TICK_COUNT,
   beginInspect,
@@ -66,6 +66,8 @@ interface DetailState {
   stock: StockRow;
   period: PeriodKey;
   kline: StockKlinePayload | null;
+  historyHigh: number | null;
+  historyLow: number | null;
 }
 
 export function mountApp(root: HTMLElement) {
@@ -74,6 +76,7 @@ export function mountApp(root: HTMLElement) {
     tab: (params.get('tab') as TabKey) || 'market',
     indexKey: (INDEX_KEYS.includes(params.get('index') as IndexKey) ? params.get('index') : 'sox') as IndexKey,
     period: (PERIOD_KEYS.includes(params.get('period') as PeriodKey) ? params.get('period') : 'full') as PeriodKey,
+    periodPinned: params.has('period') || Number(params.get('days') || 1) > 1,
     days: Number(params.get('days') || 1) || 1,
     landscape: params.get('landscape') === '1',
     settingsOpen: params.get('settings') === '1',
@@ -147,13 +150,16 @@ export function mountApp(root: HTMLElement) {
 
   async function refreshAll(silent = false) {
     const seq = ++viewSeq;
-    const period = state.period;
     const days = state.days;
     if (!silent) state.loading = true;
     try {
       const boards = await fetchAllBoards(state.settings.apiBase);
       if (!acceptResponse(seq, viewSeq, {}, {})) return;
       state.boards = boards;
+      if (!state.periodPinned && state.days === 1) {
+        state.period = chooseDefaultPeriod(state.indexKey, boards[state.indexKey]?.session);
+      }
+      const period = state.period;
       const klineJobs = INDEX_KEYS.filter((key) => key !== 'top10').map(async (key) => {
         try {
           const payload = await fetchIndexKline(state.settings.apiBase, key, period, days);
@@ -226,8 +232,13 @@ export function mountApp(root: HTMLElement) {
     } else render();
   }
 
+  function alertsPaused() {
+    const board = currentBoard() || state.boards.sox;
+    return alertsPausedForSession(board?.session, board?.marketOpen);
+  }
+
   async function evaluateLiveAlerts() {
-    if (!state.settings.alertsEnabled) return;
+    if (!state.settings.alertsEnabled || alertsPaused()) return;
     const snapshots: QuoteSnapshot[] = [];
     for (const key of INDEX_KEYS) {
       const board = state.boards[key];
@@ -288,6 +299,9 @@ export function mountApp(root: HTMLElement) {
 
   function setIndex(indexKey: IndexKey) {
     state.indexKey = indexKey;
+    if (!state.periodPinned && state.days === 1) {
+      state.period = chooseDefaultPeriod(indexKey, state.boards[indexKey]?.session);
+    }
     state.crosshair = null;
     haptic();
     render();
@@ -296,12 +310,19 @@ export function mountApp(root: HTMLElement) {
 
   async function openDetail(indexKey: IndexKey, stock: StockRow) {
     const period = state.period;
-    state.detail = { indexKey, stock, period, kline: null };
+    state.detail = { indexKey, stock, period, kline: null, historyHigh: stock.historyHigh, historyLow: stock.historyLow };
     render();
     try {
-      const kline = await fetchStockKline(state.settings.apiBase, indexKey, stock.symbol, period);
+      const [kline, meta] = await Promise.all([
+        fetchStockKline(state.settings.apiBase, indexKey, stock.symbol, period),
+        fetchStockMeta(state.settings.apiBase, stock.symbol).catch(() => null)
+      ]);
       if (state.detail?.stock.symbol !== stock.symbol || state.detail.period !== period) return;
       state.detail.kline = kline;
+      if (meta) {
+        state.detail.historyHigh = meta.high;
+        state.detail.historyLow = meta.low;
+      }
     } catch (err) {
       if (state.detail?.stock.symbol !== stock.symbol) return;
       state.error = err instanceof Error ? err.message : '个股分时读取失败';
@@ -385,6 +406,7 @@ export function mountApp(root: HTMLElement) {
         <div class="quote">
           <div class="price ${metricClass(quote.changePct)}" id="heroPrice">${state.indexKey === 'top10' ? `${board?.constituentCount ?? 15} 只` : formatPrice(quote.price)}</div>
           <div class="chg ${metricClass(quote.changePct)}" id="heroChange">${state.indexKey === 'top10' ? '按总市值排序' : `${formatChange(quote.changeValue)}  ${formatPct(quote.changePct)}`}</div>
+          ${state.indexKey === 'top10' ? '' : `<div class="quote-basis" id="quoteBasis">${indexQuoteBasis(kline, board?.session, state.inspect.active)}</div>`}
         </div>
         <div class="meta-grid">
           <div><b>上涨</b><strong>${formatInteger(kline?.advances)}</strong></div>
@@ -441,6 +463,8 @@ export function mountApp(root: HTMLElement) {
       change.textContent = `${formatChange(quote.changeValue)}  ${formatPct(quote.changePct)}`;
       change.className = `chg ${metricClass(quote.changePct)}`;
     }
+    const basis = root.querySelector<HTMLElement>('#quoteBasis');
+    if (basis) basis.textContent = indexQuoteBasis(currentKline(), currentBoard()?.session, state.inspect.active);
     const ratio = state.inspect.active ? state.inspect.ratio : 1;
     cursors.forEach((node) => {
       node.style.left = `${ratio * 100}%`;
@@ -495,6 +519,14 @@ export function mountApp(root: HTMLElement) {
         node.style.width = `${ratio * 100}%`;
       });
       if (t < 1) springFrame = window.requestAnimationFrame(step);
+      else {
+        cursors.forEach((node) => {
+          node.style.left = '100%';
+        });
+        fills.forEach((node) => {
+          node.style.width = '100%';
+        });
+      }
     };
     springFrame = window.requestAnimationFrame(step);
   }
@@ -643,7 +675,7 @@ export function mountApp(root: HTMLElement) {
       <div class="bar-line">
         <b>${row.symbol}</b>
         <div class="bar-track"><div class="bar-fill ${side}" style="width:${Math.max(8, Math.abs(row.contributionPct) / maxAbs * 100)}%"></div></div>
-        <span class="${metricClass(row.contributionPct)}">${row.contributionPct.toFixed(3)}</span>
+        <span class="${metricClass(row.contributionPct)}">${row.contributionPct.toFixed(3)} 百分点</span>
       </div>
     `;
     return `
@@ -652,9 +684,9 @@ export function mountApp(root: HTMLElement) {
           ${INDEX_KEYS.map((key) => `<button class="pill ${key === state.indexKey ? 'active' : ''}" data-index="${key}">${INDEX_SHORT[key]}</button>`).join('')}
         </div>
         ${renderHero()}
-        <div class="section-title"><h2>拉升榜</h2><span class="tiny">正贡献 pct</span></div>
+        <div class="section-title"><h2>拉升榜</h2><span class="tiny">正贡献 百分点</span></div>
         <div class="bars">${ranked?.leaders.map((row) => bar(row, 'up')).join('') || '<div class="empty">暂无正贡献</div>'}</div>
-        <div class="section-title"><h2>拖累榜</h2><span class="tiny">负贡献 pct</span></div>
+        <div class="section-title"><h2>拖累榜</h2><span class="tiny">负贡献 百分点</span></div>
         <div class="bars">${ranked?.laggards.map((row) => bar(row, 'down')).join('') || '<div class="empty">暂无负贡献</div>'}</div>
         <p class="tiny">贡献 = 指数权重 × 个股涨跌幅，单位为百分点。</p>
       </div>
@@ -675,6 +707,7 @@ export function mountApp(root: HTMLElement) {
     return `
       <div class="panel" data-view="alerts">
         <div class="section-title"><h2>到价 / 异动提醒</h2><span class="tiny">${state.alerts.length} 条规则</span></div>
+        ${alertsPaused() ? '<p class="tiny">休市回放中，提醒已暂停。</p>' : ''}
         <form class="form-card" id="alertForm">
           <label>标的</label>
           <select name="target">
@@ -777,6 +810,8 @@ export function mountApp(root: HTMLElement) {
             <div><b>最低</b><strong>${formatPrice(quote.low)}</strong></div>
             <div><b>${quote.basisLabel}</b><strong>${formatPrice(quote.basis)}</strong></div>
             <div><b>权重</b><strong>${formatWeight(stock.indexWeightPct)}</strong></div>
+            <div><b>历史最高</b><strong>${formatPrice(state.detail.historyHigh)}</strong></div>
+            <div><b>历史最低</b><strong>${formatPrice(state.detail.historyLow)}</strong></div>
           </div>
         </section>
         <div class="chip-row">
@@ -861,16 +896,18 @@ export function mountApp(root: HTMLElement) {
         preClose: pre,
         vwap: Boolean(state.detail) && state.chartMode === 'line',
         mode: state.chartMode,
+        axes: true,
+        multiDay: currentMultiDay(),
         crosshairIndex: state.inspect.active ? state.inspect.rowIndex : state.crosshair
       });
     }
   }
 
-  function bindChart(canvas: HTMLCanvasElement | null, tip: HTMLElement | null, rows: KlineRow[], bounds: IndexKlinePayload['bounds'], preClose: number | null) {
+  function bindChart(canvas: HTMLCanvasElement | null, tip: HTMLElement | null, rows: KlineRow[], bounds: IndexKlinePayload['bounds'], preClose: number | null, axes = false) {
     if (!canvas) return;
     let timer = 0;
     const show = (clientX: number) => {
-      const hit = hitTestChart(canvas, rows, bounds, clientX, preClose);
+      const hit = hitTestChart(canvas, rows, bounds, clientX, preClose, axes);
       if (!hit) return;
       const index = rows.findIndex((row) => row.ts === hit.row.ts);
       state.crosshair = index;
@@ -955,7 +992,7 @@ export function mountApp(root: HTMLElement) {
     if (state.landscape) {
       const rows = displayRows(state.detail?.kline?.rows || kline?.rows || [], state.chartMode);
       const bounds = state.detail?.kline?.bounds || kline?.bounds || null;
-      bindChart(root.querySelector('#landChart'), root.querySelector('#landTip'), rows, bounds, state.detail ? stockQuoteBasis(state.detail.stock, state.detail.period) : quote.preClose);
+      bindChart(root.querySelector('#landChart'), root.querySelector('#landTip'), rows, bounds, state.detail ? stockQuoteBasis(state.detail.stock, state.detail.period) : quote.preClose, true);
     }
     root.querySelectorAll<HTMLElement>('[data-chart-mode]').forEach((el) => {
       el.onclick = () => {
@@ -978,6 +1015,7 @@ export function mountApp(root: HTMLElement) {
     root.querySelectorAll<HTMLElement>('[data-period]').forEach((el) => {
       el.onclick = () => {
         state.period = el.dataset.period as PeriodKey;
+        state.periodPinned = true;
         state.days = 1;
         state.inspect = createInspectState();
         refreshAll(true);

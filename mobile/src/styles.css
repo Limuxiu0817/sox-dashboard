@@ -94,6 +94,8 @@ body.red-up { --up: #ff5964; --down: #1fc07f; }
 .quote { margin-top: 10px; display: flex; align-items: flex-end; gap: 10px; }
 .quote .price { font-size: 34px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }
 .quote .chg { font-size: 14px; font-weight: 600; padding-bottom: 3px; }
+.quote-basis { color: var(--muted); font-size: 12px; padding-bottom: 4px; }
+.quote-basis:empty { display: none; }
 .positive { color: var(--up); }
 .negative { color: var(--down); }
 .flat { color: var(--flat); }
@@ -102,6 +104,9 @@ body.red-up { --up: #ff5964; --down: #1fc07f; }
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
+}
+.detail-page .meta-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .meta-grid div { background: rgba(255,255,255,0.03); border-radius: 12px; padding: 8px; }
 .meta-grid b { display: block; color: var(--muted); font-size: 10px; font-weight: 500; }
@@ -335,7 +340,8 @@ button.stock-row, button.heat-cell { text-align: left; }
 .heat-cell span { font-size: 11px; opacity: 0.9; }
 
 .bars { display: flex; flex-direction: column; gap: 8px; }
-.bar-line { display: grid; grid-template-columns: 64px 1fr 72px; gap: 8px; align-items: center; }
+.bar-line { display: grid; grid-template-columns: 56px 1fr 108px; gap: 8px; align-items: center; }
+.bar-line span { text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; }
 .bar-track { height: 10px; background: #1b2b34; border-radius: 99px; overflow: hidden; position: relative; }
 .bar-fill { height: 100%; border-radius: 99px; }
 .bar-fill.up { background: var(--up); }
