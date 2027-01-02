@@ -36,7 +36,7 @@
 
       <div class="alert-banner" id="alertBanner" hidden></div>
 
-      <div class="shell">
+      <div class="shell inspector-collapsed">
         <nav class="rail" aria-label="榜单">
           <button class="rail-btn active" data-board="sox" type="button"><b>SOX</b><span>费城半导体</span></button>
           <button class="rail-btn" data-board="ndx" type="button"><b>NDX</b><span>纳斯达克 100</span></button>
@@ -61,6 +61,7 @@
                 <strong id="kpiPrice">--</strong>
                 <span id="kpiChangePct" class="flat">--</span>
                 <span id="kpiChangeVal" class="flat">--</span>
+                <span id="kpiBasis" class="kpi-basis" hidden></span>
               </div>
               <div class="kpi-source" id="kpiSource">正在读取指数分时</div>
             </div>
@@ -73,9 +74,9 @@
               <div><b>振幅</b><strong id="kpiAmp">--</strong></div>
               <div><b>52周最高</b><strong id="kpiYearHigh">--</strong></div>
               <div><b>52周最低</b><strong id="kpiYearLow">--</strong></div>
-              <div><b>上涨</b><strong id="kpiAdv" class="positive">--</strong></div>
-              <div><b>下跌</b><strong id="kpiDec" class="negative">--</strong></div>
-              <div><b>平盘</b><strong id="kpiUnch">--</strong></div>
+              <div><b>上涨</b><strong id="kpiAdv" class="flat">--</strong></div>
+              <div><b>下跌</b><strong id="kpiDec" class="flat">--</strong></div>
+              <div><b>平盘</b><strong id="kpiUnch" class="flat">--</strong></div>
               <div><b>成分</b><strong id="kpiCount">--</strong></div>
             </div>
             <div class="kpi-weight" id="kpiWeight">权重来源 --</div>
@@ -170,7 +171,7 @@
 
         <main class="workspace feature-view" id="contribView" hidden>
           <section class="chart-panel">
-            <div class="chart-toolbar"><strong id="contribTitle">权重贡献排行</strong><span class="muted">贡献 = 权重 × 涨跌幅</span></div>
+            <div class="chart-toolbar"><strong id="contribTitle">权重贡献排行</strong><span class="muted" id="contribUnit">贡献 = 权重 × 涨跌幅，单位：百分点</span></div>
             <div class="contrib-shell"><canvas id="contribCanvas"></canvas></div>
             <div class="contrib-lists">
               <div><h3>Top 拉升</h3><ol id="contribLeaders"></ol></div>
@@ -181,6 +182,7 @@
 
         <main class="workspace feature-view" id="alertsView" hidden>
           <section class="table-panel alerts-panel">
+            <div class="notice" id="alertPauseNotice" hidden>当前处于休市回放，已暂停到价、涨跌幅和异动提醒，避免旧行情弹出通知。</div>
             <form class="alert-form" id="alertForm">
               <select id="alertTargetType"><option value="index">指数</option><option value="stock">成分股</option></select>
               <select id="alertIndex">
@@ -242,6 +244,7 @@
             <span id="inspChangeVal" class="flat">--</span>
           </div>
           <div class="insp-meta" id="inspMeta">昨收 -- · 市值 -- · 权重 --</div>
+          <div class="insp-meta" id="inspHistory">历史最高 -- · 历史最低 --</div>
           <div class="seg" id="inspPeriodSeg">
             <button type="button" data-period="pre">盘前</button>
             <button type="button" data-period="regular">盘中</button>
@@ -258,9 +261,11 @@
             <canvas id="stockChart"></canvas>
             <div class="chart-tooltip" id="stockTooltip" hidden></div>
             <div class="chart-empty" id="stockChartEmpty">等待选择股票</div>
+            <button class="chart-retry" id="stockChartRetry" type="button" hidden>重试</button>
           </div>
           <div class="chart-notice" id="stockChartNotice" hidden></div>
         </aside>
+        <button class="insp-expand" id="inspExpand" type="button" title="展开个股面板" hidden>⟨</button>
       </div>
     </div>
 

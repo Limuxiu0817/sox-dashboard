@@ -22,7 +22,7 @@ describe('price and volatility alerts', () => {
     assert.equal(sanitizeRule({ kind: 'price_above', targetType: 'index' }).threshold, 10000);
   });
 
-  it('fires change-percent rules against official closed-market quotes', () => {
+  it('pauses price and change alerts during closed-market replay', () => {
     const rule = sanitizeRule({
       targetType: 'index',
       index: 'sox',
@@ -31,9 +31,22 @@ describe('price and volatility alerts', () => {
       cooldownMs: 60000
     });
     const result = evaluateAlerts({ rules: [rule], log: [] }, snapshot, { now: 1000 });
+    assert.equal(result.events.length, 0);
+    assert.equal(result.paused, true);
+    assert.equal(result.store.log.length, 0);
+  });
+
+  it('fires change-percent rules while the market is open', () => {
+    const rule = sanitizeRule({
+      targetType: 'index',
+      index: 'sox',
+      kind: 'change_pct',
+      threshold: 0.5,
+      cooldownMs: 60000
+    });
+    const result = evaluateAlerts({ rules: [rule], log: [] }, { ...snapshot, session: 'regular' }, { now: 1000 });
     assert.equal(result.events.length, 1);
     assert.match(result.events[0].body, /涨跌幅/);
-    assert.equal(result.store.log.length, 1);
   });
 
   it('honors cooldown to avoid repeated notifications', () => {
@@ -46,8 +59,9 @@ describe('price and volatility alerts', () => {
       cooldownMs: 60000,
       lastTriggeredAt: 1000
     });
-    const blocked = evaluateAlerts({ rules: [rule], log: [] }, snapshot, { now: 2000 });
-    const allowed = evaluateAlerts({ rules: [rule], log: [] }, snapshot, { now: 70000 });
+    const openSnapshot = { ...snapshot, session: 'regular' };
+    const blocked = evaluateAlerts({ rules: [rule], log: [] }, openSnapshot, { now: 2000 });
+    const allowed = evaluateAlerts({ rules: [rule], log: [] }, openSnapshot, { now: 70000 });
     assert.equal(blocked.events.length, 0);
     assert.equal(allowed.events.length, 1);
   });

@@ -72,6 +72,24 @@
     }).format(new Date(timestamp));
   }
 
+  function formatEtDateTime(timestamp) {
+    if (!timestamp) return '--';
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).format(new Date(timestamp));
+  }
+
+  function formatContribution(value) {
+    if (!Number.isFinite(value)) return '--';
+    return `${value.toFixed(3)} 百分点`;
+  }
+
   function formatIndexTime(timestamp, multiDay) {
     if (!timestamp) return '--';
     if (multiDay) {
@@ -97,6 +115,8 @@
     formatMarketCap,
     metricClass,
     formatEtClock,
+    formatEtDateTime,
+    formatContribution,
     formatBeijingDateTime,
     formatIndexTime
   };

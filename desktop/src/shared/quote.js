@@ -101,6 +101,17 @@
     );
   }
 
+  function multiDayFullDay(payload) {
+    return payload?.period === 'full' && (Boolean(payload.multiDay) || Number(payload.days) > 1);
+  }
+
+  function indexQuoteBasis(session, payload, inspecting = false) {
+    if (inspecting || !payload) return '';
+    if (replayFullDay(session, payload)) return '官方收盘';
+    if (isReplay(session, payload) && multiDayFullDay(payload)) return '全天结束价';
+    return '';
+  }
+
   function indexQuote(session, payload, point) {
     if (!replayFullDay(session, payload)) {
       const preClose = Number.isFinite(payload?.preClose) ? payload.preClose : null;
@@ -152,6 +163,8 @@
     replayBadge,
     sessionBadgeText,
     replayFullDay,
+    multiDayFullDay,
+    indexQuoteBasis,
     indexQuote,
     chooseDefaultPeriod,
     pollIntervalMs

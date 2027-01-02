@@ -32,13 +32,36 @@
     return `${key.toUpperCase()} ${formatPrice(quote.price)} ${formatPct(quote.changePct)} · 涨 ${data.stocks ? data.stocks.filter((s) => (stockChange(s) || 0) > 0).length : '--'} / 跌 ${data.stocks ? data.stocks.filter((s) => (stockChange(s) || 0) < 0).length : '--'}`;
   }
 
+  function snapshotEtStamp(snapshot) {
+    const data = snapshot?.boards?.sox?.data || {};
+    const kline = snapshot?.boards?.sox?.kline || {};
+    const lastTs = kline?.rows?.length ? kline.rows[kline.rows.length - 1].ts : null;
+    const stamp = Number.isFinite(lastTs)
+      ? new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/New_York',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        }).format(new Date(lastTs))
+      : data.etTime || '';
+    if (snapshot?.session === 'closed' || kline?.tradingDay === false) {
+      return stamp ? `美东回放 ${stamp}` : '美东回放 --';
+    }
+    return stamp ? `美东 ${stamp}` : data.etTime ? `美东 ${data.etTime}` : '美东 --';
+  }
+
   function buildSessionBrief(snapshot, contributionApi) {
     const session = snapshot?.sessionLabel || '休市';
     const badge = snapshot?.badge || session;
     const period = ['pre', 'regular', 'post', 'overnight', 'full'].includes(snapshot?.session) ? snapshot.session : 'full';
+    const etStamp = snapshotEtStamp(snapshot);
     const lines = [
       `零点波动 · ${session}盯盘简报`,
       `口径 ${badge}`,
+      etStamp,
       boardLine('sox', snapshot?.boards?.sox, period),
       boardLine('ndx', snapshot?.boards?.ndx, period),
       boardLine('ai', snapshot?.boards?.ai, period)
@@ -48,10 +71,10 @@
       ? contributionApi.rankContributions(soxStocks, period)
       : { topLeaders: [], topLaggards: [] };
     if (ranked.topLeaders[0]) {
-      lines.push(`SOX 最大拉升 ${ranked.topLeaders[0].symbol} ${formatPct(ranked.topLeaders[0].changePct)} · 贡献 ${ranked.topLeaders[0].contribution.toFixed(3)}`);
+      lines.push(`SOX 最大拉升 ${ranked.topLeaders[0].symbol} ${formatPct(ranked.topLeaders[0].changePct)} · 贡献 ${ranked.topLeaders[0].contribution.toFixed(3)} 百分点`);
     }
     if (ranked.topLaggards[0]) {
-      lines.push(`SOX 最大拖累 ${ranked.topLaggards[0].symbol} ${formatPct(ranked.topLaggards[0].changePct)} · 贡献 ${ranked.topLaggards[0].contribution.toFixed(3)}`);
+      lines.push(`SOX 最大拖累 ${ranked.topLaggards[0].symbol} ${formatPct(ranked.topLaggards[0].changePct)} · 贡献 ${ranked.topLaggards[0].contribution.toFixed(3)} 百分点`);
     }
     if (snapshot?.session === 'closed') {
       lines.push('休市回放：默认全天主数值取官方收盘价');
@@ -60,6 +83,7 @@
     return {
       title: `零点波动 · ${session}盯盘简报`,
       badge,
+      etStamp,
       text: lines.join('\n'),
       lines,
       leaders: ranked.topLeaders.slice(0, 3),
@@ -86,6 +110,9 @@
     ctx.fillStyle = '#ffbf4a';
     ctx.font = '28px "Microsoft YaHei", sans-serif';
     ctx.fillText(brief.badge || '', 88, 250);
+    ctx.fillStyle = '#8ea0b3';
+    ctx.font = '26px "Microsoft YaHei", sans-serif';
+    ctx.fillText(brief.etStamp || snapshotEtStamp(snapshot), 88, 292);
 
     const boards = [
       ['SOX', snapshot?.boards?.sox?.displayQuote],
@@ -109,12 +136,12 @@
 
     ctx.fillStyle = '#edf2f7';
     ctx.font = '28px "Microsoft YaHei", sans-serif';
-    ctx.fillText('SOX 权重贡献', 88, 860);
+    ctx.fillText('SOX 权重贡献（百分点）', 88, 860);
     const paintRows = (rows, startY, color) => {
       rows.forEach((row, index) => {
         ctx.fillStyle = color;
         ctx.font = '28px "Microsoft YaHei", sans-serif';
-        ctx.fillText(`${row.symbol}  ${formatPct(row.changePct)}  贡献 ${row.contribution.toFixed(3)}`, 88, startY + index * 48);
+        ctx.fillText(`${row.symbol}  ${formatPct(row.changePct)}  贡献 ${row.contribution.toFixed(3)} 百分点`, 88, startY + index * 48);
       });
     };
     paintRows(brief.leaders || [], 920, '#1fc07f');
@@ -125,5 +152,5 @@
     return canvas;
   }
 
-  return { buildSessionBrief, drawShareCard };
+  return { buildSessionBrief, drawShareCard, snapshotEtStamp };
 });

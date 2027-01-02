@@ -59,4 +59,15 @@ describe('API normalization', () => {
     assert.equal(payload.partial, true);
     assert.equal(payload.warning, '分时数据暂不可用，请稍后重试');
   });
+
+  it('normalizes historical high and low from /api/meta and blanks invalid values', () => {
+    const { normalizeMeta } = require('../src/shared/normalize');
+    const meta = normalizeMeta({ ok: true, symbol: 'nvda', high: 212.19, low: 0.5 });
+    assert.equal(meta.symbol, 'NVDA');
+    assert.equal(meta.high, 212.19);
+    assert.equal(meta.low, 0.5);
+    const missing = normalizeMeta({ ok: true, symbol: 'LRCX', high: null, low: -1 });
+    assert.equal(missing.high, null);
+    assert.equal(missing.low, null);
+  });
 });

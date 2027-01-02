@@ -132,8 +132,13 @@
     };
   }
 
+  function alertsPaused(snapshot) {
+    return snapshot?.session === 'closed' || snapshot?.tradingDay === false;
+  }
+
   function evaluateAlerts(store, snapshot, options = {}) {
     const next = sanitizeStore(store);
+    if (alertsPaused(snapshot)) return { store: next, events: [], paused: true };
     const events = [];
     next.rules = next.rules.map((rule) => {
       const event = evaluateRule(rule, snapshot, options);
@@ -142,7 +147,7 @@
       return { ...rule, lastTriggeredAt: event.ts };
     });
     if (events.length) next.log = [...events, ...next.log].slice(0, 200);
-    return { store: next, events };
+    return { store: next, events, paused: false };
   }
 
   function recordPrices(history, snapshot, now = Date.now()) {
@@ -174,6 +179,7 @@
     quoteForRule,
     evaluateRule,
     evaluateAlerts,
+    alertsPaused,
     recordPrices
   };
 });

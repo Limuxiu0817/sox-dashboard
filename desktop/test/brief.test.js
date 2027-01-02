@@ -29,6 +29,8 @@ describe('session brief', () => {
     assert.match(brief.text, /回放 12\/24/);
     assert.match(brief.text, /官方收盘价/);
     assert.match(brief.text, /9743.25/);
+    assert.match(brief.text, /百分点/);
+    assert.match(brief.text, /美东回放/);
     assert.equal(brief.leaders[0].symbol, 'NVDA');
     assert.equal(brief.laggards[0].symbol, 'AVGO');
   });

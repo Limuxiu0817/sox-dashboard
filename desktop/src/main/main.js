@@ -5,7 +5,7 @@ const { IPC, INDEX_KEYS, BOARD_META, POLL_LIVE_MS, POLL_IDLE_MS, POLL_HIDDEN_MS 
 const { loadSettings, saveSettings, sanitizeSettings } = require('../shared/settings-store');
 const { loadJson, saveJson } = require('../shared/json-store');
 const { createApiClient } = require('./api-client');
-const { normalizeDataPayload, normalizeIndexKline, normalizeStockKline } = require('../shared/normalize');
+const { normalizeDataPayload, normalizeIndexKline, normalizeStockKline, normalizeMeta } = require('../shared/normalize');
 const { indexQuote, sessionBadgeText, pollIntervalMs, chooseDefaultPeriod } = require('../shared/quote');
 const { formatPrice, formatPct } = require('../shared/format');
 const { sanitizeStore, evaluateAlerts, recordPrices } = require('../shared/alerts');
@@ -392,7 +392,7 @@ function registerIpc() {
   );
   ipcMain.handle(IPC.API_KLINE, async (_event, query) => normalizeStockKline(await apiClient.fetchKline(query || {})));
   ipcMain.handle(IPC.API_QUOTE, async (_event, query) => apiClient.fetchQuote(query || {}));
-  ipcMain.handle(IPC.API_META, async (_event, { symbol }) => apiClient.fetchMeta(symbol));
+  ipcMain.handle(IPC.API_META, async (_event, { symbol }) => normalizeMeta(await apiClient.fetchMeta(symbol)));
   ipcMain.handle(IPC.API_REFRESH, async (_event, { index }) => normalizeDataPayload(await apiClient.refresh(index), index));
   ipcMain.handle(IPC.WINDOW_MINIMIZE, () => mainWindow?.minimize());
   ipcMain.handle(IPC.WINDOW_MAXIMIZE, () => {
@@ -509,6 +509,57 @@ async function capturePreview() {
     const image = await mainWindow.webContents.capturePage();
     fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, name), image.toPNG());
   };
+  if (process.env.ZPW_AUDIT_ONLY === 'audit5') {
+    await shot('audit5_main_collapsed.png');
+    await mainWindow.webContents.executeJavaScript('window.__zpwSelectStock && window.__zpwSelectStock("NVDA")');
+    await waitFor(async () => {
+      try {
+        return await mainWindow.webContents.executeJavaScript(
+          'Boolean(window.__zpwInspectorReady && window.__zpwInspectorReady()) && /历史最高/.test(window.__zpwHistoryText ? window.__zpwHistoryText() : "")'
+        );
+      } catch {
+        return false;
+      }
+    }, 20000);
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await shot('audit5_stock_detail.png');
+    await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("contribution")');
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await shot('audit5_contribution.png');
+    await mainWindow.webContents.executeJavaScript('window.__zpwOpenView && window.__zpwOpenView("brief")');
+    await waitFor(async () => {
+      try {
+        return await mainWindow.webContents.executeJavaScript('Boolean(window.__zpwBriefReady && window.__zpwBriefReady())');
+      } catch {
+        return false;
+      }
+    }, 8000);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await shot('audit5_brief.png');
+    try {
+      const dataUrl = await mainWindow.webContents.executeJavaScript(
+        'window.__zpwShareCardDataUrl ? window.__zpwShareCardDataUrl() : ""'
+      );
+      const base64 = String(dataUrl || '').replace(/^data:image\/png;base64,/, '');
+      if (base64) fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'audit5_share_card.png'), Buffer.from(base64, 'base64'));
+    } catch (error) {
+      console.error(error);
+    }
+    const report = {
+      version: '2.0.0-preview',
+      commit: process.env.ZPW_AUDIT_COMMIT || '',
+      capturedAtUtc: new Date().toISOString(),
+      dataMode: process.env.ZPW_DATA_MODE || 'live',
+      apiBaseUrl: process.env.ZPW_API_BASE_URL || settings.apiBaseUrl,
+      session: lastSnapshot?.session,
+      sessionLabel: lastSnapshot?.sessionLabel,
+      badge: lastSnapshot?.badge
+    };
+    fs.writeFileSync(path.join(PREVIEW_CAPTURE_DIR, 'audit5_report.json'), `${JSON.stringify(report, null, 2)}\n`);
+    quitting = true;
+    app.quit();
+    return;
+  }
   if (process.env.ZPW_AUDIT_ONLY === 'full3d') {
     await mainWindow.webContents.executeJavaScript('window.__zpwSetPeriod && window.__zpwSetPeriod("full", 3)');
     await new Promise((resolve) => setTimeout(resolve, 1800));

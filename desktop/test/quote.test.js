@@ -8,7 +8,8 @@ const {
   formatMarketNotice,
   chooseDefaultPeriod,
   pollIntervalMs,
-  resolveIndexBreadth
+  resolveIndexBreadth,
+  indexQuoteBasis
 } = require('../src/shared/quote');
 
 const closedFull = {
@@ -79,5 +80,12 @@ describe('closed-market quote semantics', () => {
     assert.equal(breadth.advances, null);
     assert.equal(breadth.declines, null);
     assert.equal(breadth.unchanged, null);
+  });
+
+  it('labels closed full-day quotes as official close and multi-day replay as session end', () => {
+    assert.equal(indexQuoteBasis('closed', { period: 'full', days: 1, multiDay: false }), '官方收盘');
+    assert.equal(indexQuoteBasis('closed', { period: 'full', days: 3, multiDay: true }), '全天结束价');
+    assert.equal(indexQuoteBasis('regular', { period: 'full', days: 1 }), '');
+    assert.equal(indexQuoteBasis('closed', { period: 'full', days: 1 }, true), '');
   });
 });

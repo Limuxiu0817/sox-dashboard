@@ -21,4 +21,9 @@ describe('index weight contribution', () => {
     assert.equal(ranked.topLaggards[0].symbol, 'AVGO');
     assert.equal(ranked.rows.length, 3);
   });
+
+  it('keeps contribution values numeric so the UI can label them as percentage points', () => {
+    const { formatContribution } = require('../src/shared/format');
+    assert.equal(formatContribution(contributionValue(stocks[0], 'full')), '0.200 百分点');
+  });
 });

@@ -27,7 +27,7 @@ body {
   overflow: hidden;
 }
 
-.app { height: 100%; display: flex; flex-direction: column; }
+.app { position: relative; height: 100%; display: flex; flex-direction: column; }
 .titlebar {
   height: 42px;
   display: flex;
@@ -68,6 +68,39 @@ body {
 
 .shell { flex: 1; display: grid; grid-template-columns: 148px minmax(0, 1fr) 300px; min-height: 0; }
 .shell.inspector-collapsed { grid-template-columns: 148px minmax(0, 1fr) 0; }
+.shell.inspector-collapsed .inspector { display: none; }
+.insp-expand {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  z-index: 5;
+  width: 28px;
+  height: 48px;
+  border: 1px solid var(--border);
+  border-radius: 8px 0 0 8px;
+  background: #101820;
+  color: var(--text);
+  cursor: pointer;
+}
+.kpi-basis {
+  color: #ffbf4a;
+  font-size: 12px;
+  border: 1px solid #5a4a22;
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.chart-retry {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 22px);
+  transform: translateX(-50%);
+  border: 1px solid #3d6b58;
+  border-radius: 8px;
+  padding: 4px 12px;
+  background: #13241d;
+  color: var(--text);
+  cursor: pointer;
+}
 .rail {
   background: #0b1218;
   border-right: 1px solid var(--border);
@@ -174,6 +207,7 @@ body.chart-immersive .chart-shell { height: calc(100vh - 140px); }
   position: absolute; inset: 0; display: grid; place-items: center;
   color: var(--muted); pointer-events: none;
 }
+.chart-empty.has-retry { padding-bottom: 28px; }
 .chart-notice {
   margin-top: 4px;
   padding: 0 8px;

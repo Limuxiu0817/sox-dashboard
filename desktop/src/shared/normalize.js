@@ -155,6 +155,20 @@
     };
   }
 
+  function normalizeMeta(raw) {
+    const payload = raw && typeof raw === 'object' ? raw : {};
+    const high = asNumber(payload.high);
+    const low = asNumber(payload.low);
+    return {
+      ok: payload.ok !== false,
+      symbol: String(payload.symbol || '').toUpperCase(),
+      high: Number.isFinite(high) && high > 0 ? high : null,
+      low: Number.isFinite(low) && low > 0 ? low : null,
+      source: payload.source || null,
+      error: payload.error || null
+    };
+  }
+
   function computeVwap(rows) {
     let notional = 0;
     let volume = 0;
@@ -174,6 +188,7 @@
     normalizeKlineRow,
     normalizeIndexKline,
     normalizeStockKline,
+    normalizeMeta,
     computeVwap
   };
 });

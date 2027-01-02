@@ -32,7 +32,10 @@ const state = {
   heatMetric: 'weight',
   heatmapCells: [],
   contribHits: [],
-  immersive: false
+  immersive: false,
+  inspectorManualCollapsed: false,
+  metaCache: {},
+  stockMeta: null
 };
 
 const els = {
@@ -47,6 +50,7 @@ const els = {
   boardKicker: document.getElementById('boardKicker'),
   boardName: document.getElementById('boardName'),
   kpiPrice: document.getElementById('kpiPrice'),
+  kpiBasis: document.getElementById('kpiBasis'),
   kpiChangePct: document.getElementById('kpiChangePct'),
   kpiChangeVal: document.getElementById('kpiChangeVal'),
   kpiSource: document.getElementById('kpiSource'),
@@ -91,6 +95,9 @@ const els = {
   stockTooltip: document.getElementById('stockTooltip'),
   stockChartEmpty: document.getElementById('stockChartEmpty'),
   stockChartNotice: document.getElementById('stockChartNotice'),
+  stockChartRetry: document.getElementById('stockChartRetry'),
+  inspHistory: document.getElementById('inspHistory'),
+  alertPauseNotice: document.getElementById('alertPauseNotice'),
   settingsBackdrop: document.getElementById('settingsBackdrop'),
   shell: document.querySelector('.shell'),
   boardView: document.getElementById('boardView'),
@@ -135,6 +142,18 @@ function currentData() {
 function setMetric(el, text, value) {
   el.textContent = text;
   el.className = ZPW.metricClass(value);
+}
+
+function setBreadth(el, value, tone) {
+  el.textContent = ZPW.formatInteger(value);
+  el.className = Number.isFinite(value) ? tone : 'flat';
+}
+
+function syncInspectorPanel() {
+  const collapsed = !state.selected || state.inspectorManualCollapsed;
+  els.shell.classList.toggle('inspector-collapsed', collapsed);
+  const expand = document.getElementById('inspExpand');
+  if (expand) expand.hidden = !(collapsed && state.selected);
 }
 
 function starLabel(symbol) {
@@ -185,6 +204,12 @@ function renderKpis() {
   setMetric(els.kpiChangePct, ZPW.formatPct(quote.changePct), quote.changePct);
   setMetric(els.kpiChangeVal, ZPW.formatChangeValue(quote.changeValue), quote.changeValue);
   els.kpiPrice.className = ZPW.metricClass(quote.changePct);
+  const basis = ZPW.indexQuoteBasis(
+    data?.session,
+    kline || { period: state.period, days: state.days, multiDay: state.days > 1 }
+  );
+  els.kpiBasis.hidden = !basis;
+  els.kpiBasis.textContent = basis;
   const coverage =
     kline?.estimated && Number.isFinite(kline.estimatedCoverage)
       ? ` · 覆盖 ${(kline.estimatedCoverage * 100).toFixed(0)}%`
@@ -208,9 +233,9 @@ function renderKpis() {
       : kline && Number.isFinite(kline.advances)
         ? kline
         : breadthFromStocks(data?.stocks, state.period);
-  els.kpiAdv.textContent = ZPW.formatInteger(breadth.advances);
-  els.kpiDec.textContent = ZPW.formatInteger(breadth.declines);
-  els.kpiUnch.textContent = ZPW.formatInteger(breadth.unchanged);
+  setBreadth(els.kpiAdv, breadth.advances, 'positive');
+  setBreadth(els.kpiDec, breadth.declines, 'negative');
+  setBreadth(els.kpiUnch, breadth.unchanged, 'flat');
   els.kpiCount.textContent = ZPW.formatInteger(data?.constituentCount);
   const weight = data?.indexWeightMeta;
   els.kpiWeight.textContent = weight
@@ -333,6 +358,9 @@ function renderInspector() {
     els.inspPrice.textContent = '--';
     els.stockChartEmpty.hidden = false;
     els.stockChartNotice.hidden = true;
+    els.stockChartRetry.hidden = true;
+    els.inspHistory.textContent = '历史最高 -- · 历史最低 --';
+    syncInspectorPanel();
     return;
   }
   const quote = ZPW.displayStockQuote(stock, state.inspectorPeriod);
@@ -343,6 +371,8 @@ function renderInspector() {
   setMetric(els.inspChange, ZPW.formatPct(quote.changePct), quote.changePct);
   setMetric(els.inspChangeVal, ZPW.formatChangeValue(quote.changeValue), quote.changeValue);
   els.inspMeta.textContent = `${quote.basisLabel} ${ZPW.formatPrice(quote.basis)} · 市值 ${ZPW.formatMarketCap(stock.marketCap)} · 权重 ${ZPW.formatWeight(stock.indexWeightPct)}`;
+  const meta = state.stockMeta?.symbol === stock.symbol ? state.stockMeta : state.metaCache[stock.symbol];
+  els.inspHistory.textContent = `历史最高 ${ZPW.formatPrice(meta?.high)} · 历史最低 ${ZPW.formatPrice(meta?.low)}`;
   const vwap = ZPW.computeVwap(state.stockKline?.rows || []);
   els.inspVwap.textContent = ZPW.formatPrice(vwap);
   const result = ZPW.drawChart(els.stockChart, state.stockKline?.rows || [], {
@@ -355,15 +385,19 @@ function renderInspector() {
   els.inspHigh.textContent = ZPW.formatPrice(result.high ?? quote.high);
   els.inspLow.textContent = ZPW.formatPrice(result.low ?? quote.low);
   const hasStockRows = Boolean(state.stockKline?.rows?.length);
+  const stockFailed = Boolean(state.stockKline && (state.stockKline.ok === false || state.stockKline.error) && !hasStockRows);
   els.stockChartEmpty.hidden = hasStockRows;
+  els.stockChartEmpty.classList.toggle('has-retry', stockFailed);
   els.stockChartNotice.hidden = true;
   els.stockChartNotice.textContent = '';
+  els.stockChartRetry.hidden = !stockFailed;
   if (!hasStockRows) {
     els.stockChartEmpty.textContent = state.stockKline?.error || state.stockKline?.warning || '该时段暂无个股分时';
   } else if (state.stockKline?.stale || state.stockKline?.partial) {
     els.stockChartNotice.hidden = false;
     els.stockChartNotice.textContent = state.stockKline.partial ? '个股分时不完整，显示已有数据' : '个股分时为延迟数据';
   }
+  syncInspectorPanel();
   if (result.nearest) {
     els.stockTooltip.hidden = false;
     els.stockTooltip.style.left = `${Math.min(result.nearest.x + 8, 180)}px`;
@@ -449,7 +483,7 @@ function drawContribution() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   const ranked = ZPW.rankContributions(currentData()?.stocks || [], state.period);
-  els.contribTitle.textContent = `${ZPW.BOARD_META[state.board].title} · 权重贡献`;
+  els.contribTitle.textContent = `${ZPW.BOARD_META[state.board].title} · 权重贡献（百分点）`;
   const rows = [...ranked.topLeaders, ...ranked.topLaggards];
   const maxAbs = Math.max(0.0001, ...rows.map((row) => Math.abs(row.contribution)));
   const mid = width / 2;
@@ -464,7 +498,7 @@ function drawContribution() {
     if (positive) ctx.fillRect(mid, y + 4, barW, rowH - 8);
     else ctx.fillRect(mid - barW, y + 4, barW, rowH - 8);
     ctx.fillStyle = '#edf2f7';
-    const label = `${row.symbol}  ${ZPW.formatPct(row.changePct)}`;
+    const label = `${row.symbol}  ${ZPW.formatPct(row.changePct)}  ${ZPW.formatContribution(row.contribution)}`;
     if (positive) ctx.fillText(label, Math.min(width - 140, mid + barW + 8), y + rowH / 2 + 4);
     else ctx.fillText(label, Math.max(8, mid - barW - 130), y + rowH / 2 + 4);
     state.contribHits.push({ ...row, y, h: rowH });
@@ -474,7 +508,7 @@ function drawContribution() {
     for (const row of list) {
       const li = document.createElement('li');
       li.dataset.symbol = row.symbol;
-      li.textContent = `${row.symbol} ${row.name}  ${ZPW.formatPct(row.changePct)}  贡献 ${row.contribution.toFixed(3)}`;
+      li.textContent = `${row.symbol} ${row.name}  ${ZPW.formatPct(row.changePct)}  贡献 ${ZPW.formatContribution(row.contribution)}`;
       el.appendChild(li);
     }
   };
@@ -483,6 +517,10 @@ function drawContribution() {
 }
 
 function renderAlerts() {
+  const paused = ZPW.alertsPaused
+    ? ZPW.alertsPaused(state.snapshot)
+    : state.snapshot?.session === 'closed' || state.snapshot?.tradingDay === false;
+  if (els.alertPauseNotice) els.alertPauseNotice.hidden = !paused;
   els.alertRulesBody.replaceChildren();
   if (!state.alerts.rules.length) {
     els.alertRulesBody.innerHTML = '<tr><td colspan="5" class="empty">还没有提醒规则</td></tr>';
@@ -501,7 +539,9 @@ function renderAlerts() {
   }
   els.alertLogBody.replaceChildren();
   if (!state.alerts.log.length) {
-    els.alertLogBody.innerHTML = '<tr><td class="empty">暂无触发记录。休市时仍可按官方收盘价检查到价/涨跌幅规则。</td></tr>';
+    els.alertLogBody.innerHTML = paused
+      ? '<tr><td class="empty">休市回放期间已暂停提醒，开市后恢复检查。</td></tr>'
+      : '<tr><td class="empty">暂无触发记录。</td></tr>';
   } else {
     for (const item of state.alerts.log.slice(0, 30)) {
       const tr = document.createElement('tr');
@@ -562,6 +602,7 @@ function renderAll() {
   if (state.view === 'alerts') renderAlerts();
   if (state.view === 'brief') renderBrief();
   renderInspector();
+  syncInspectorPanel();
 }
 
 async function loadIndexKline() {
@@ -611,6 +652,30 @@ async function loadStockKline() {
   }
 }
 
+async function loadStockMeta(symbol) {
+  if (!symbol) {
+    state.stockMeta = null;
+    return;
+  }
+  if (state.metaCache[symbol]) {
+    state.stockMeta = state.metaCache[symbol];
+    return;
+  }
+  try {
+    const payload = await window.zpw.fetchMeta(symbol);
+    const meta = {
+      symbol,
+      high: Number.isFinite(payload?.high) ? payload.high : null,
+      low: Number.isFinite(payload?.low) ? payload.low : null
+    };
+    state.metaCache[symbol] = meta;
+    if (state.selected === symbol) state.stockMeta = meta;
+  } catch {
+    const meta = { symbol, high: null, low: null };
+    if (state.selected === symbol) state.stockMeta = meta;
+  }
+}
+
 async function selectStock(symbol, index) {
   if (index && index !== state.board) {
     state.board = index;
@@ -624,8 +689,9 @@ async function selectStock(symbol, index) {
       btn.classList.toggle('active', btn.dataset.period === state.inspectorPeriod);
     });
   }
-  els.shell.classList.remove('inspector-collapsed');
-  await loadStockKline();
+  state.inspectorManualCollapsed = false;
+  syncInspectorPanel();
+  await Promise.all([loadStockKline(), loadStockMeta(symbol)]);
   renderAll();
 }
 
@@ -646,6 +712,9 @@ async function switchBoard(board) {
   });
   state.selected = null;
   state.stockKline = null;
+  state.stockMeta = null;
+  state.inspectorManualCollapsed = false;
+  syncInspectorPanel();
   await window.zpw.setBoard(board);
   await loadIndexKline();
   showView('board');
@@ -775,7 +844,19 @@ function bindUi() {
     if (row) selectStock(row.dataset.symbol, row.dataset.index);
   });
   document.getElementById('inspClose').addEventListener('click', () => {
-    els.shell.classList.toggle('inspector-collapsed');
+    state.inspectorManualCollapsed = true;
+    syncInspectorPanel();
+  });
+  document.getElementById('inspExpand').addEventListener('click', () => {
+    if (!state.selected) return;
+    state.inspectorManualCollapsed = false;
+    syncInspectorPanel();
+    renderInspector();
+  });
+  els.stockChartRetry.addEventListener('click', async () => {
+    if (!state.selected) return;
+    await loadStockKline();
+    renderInspector();
   });
   els.inspStar.addEventListener('click', () => {
     if (state.selected) toggleStar(state.selected);
@@ -980,6 +1061,10 @@ window.__zpwInspectorQuote = () => ({
   changeValueClass: els.inspChangeVal.className
 });
 window.__zpwInspectorReady = () => Boolean(state.selected && state.stockKline?.rows?.length);
+window.__zpwInspectorCollapsed = () => els.shell.classList.contains('inspector-collapsed');
+window.__zpwShareCardDataUrl = () => els.shareCard.toDataURL('image/png');
+window.__zpwHistoryText = () => els.inspHistory?.textContent || '';
+window.__zpwBasisText = () => els.kpiBasis?.textContent || '';
 window.__zpwOpenView = (view) => showView(view);
 window.__zpwSetPeriod = async (period, days = 1) => {
   state.period = period;
