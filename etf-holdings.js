@@ -1,8 +1,8 @@
 'use strict';
 
 const funds = {
-  sox: { ticker: 'SOXQ', path: 'invesco-phlx-semiconductor-etf' },
-  ndx: { ticker: 'QQQ', path: 'invesco-qqq-trust' }
+  sox: { ticker: 'SOXQ', cusip: '46138G615', path: 'invesco-phlx-semiconductor-etf' },
+  ndx: { ticker: 'QQQ', cusip: '46090E103', path: 'invesco-qqq-trust' }
 };
 const months = 'January February March April May June July August September October November December'
   .toLowerCase().split(' ');
@@ -50,6 +50,10 @@ function parseHoldings(html, members) {
     }
     percentages.set(symbol, value);
   }
+  return validateHoldings(date, percentages, members);
+}
+
+function validateHoldings(date, percentages, members) {
   const total = [...percentages.values()].reduce((sum, value) => sum + value, 0);
   if (percentages.size < members.length * 0.85 || total < 80 - 1e-9 || total > 105 + 1e-9) {
     throw new Error(`ETF 持仓匹配 ${percentages.size}/${members.length}，合计 ${total.toFixed(2)}%`);
@@ -57,8 +61,34 @@ function parseHoldings(html, members) {
   return { date, percentages, total };
 }
 
-function etfWeights(key, html, members, store = {}) {
-  const { date, percentages, total } = parseHoldings(html, members);
+function parseInvescoHoldings(payload, members) {
+  const asOf = payload?.effectiveBusinessDate || payload?.effectiveDate;
+  const date = /^(\d{4}-\d{2}-\d{2})(?:$|T|\s)/.exec(asOf)?.[1];
+  if (!date || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date ||
+      !Array.isArray(payload.holdings)) throw new Error('Invesco ETF 日期或持仓无效');
+  const normalize = symbol => symbol.trim().toUpperCase().replace(/[./-]/g, '.');
+  const symbols = new Map(members.map(({ symbol }) => [normalize(symbol), symbol]));
+  const percentages = new Map();
+  for (const row of payload.holdings) {
+    if (typeof row?.ticker !== 'string') continue;
+    const symbol = symbols.get(normalize(row.ticker));
+    const value = Number(row.percentageOfTotalNetAssets);
+    if (!symbol || !(value > 0) || !Number.isFinite(value)) continue;
+    const type = String(row.securityTypeName || '').trim();
+    const code = String(row.securityTypeCode || '').trim();
+    if (/cash|currency|money market|bond|debt|future|option|swap|derivative|fund|treasury|warrant|\b(?:fx|mmf|etf)\b/i.test(type + ' ' + code)) continue;
+    if (type && !/stock|equit|common|ordinary|share|adr|gdr|deposit[ao]ry|reit/i.test(type)) continue;
+    if (percentages.has(symbol) || value > 100) throw new Error('Invesco ETF 权重重复或无效 ' + symbol);
+    percentages.set(symbol, value);
+  }
+  return validateHoldings(date, percentages, members);
+}
+
+function etfWeights(key, html, members, store) {
+  return allocateHoldings(key, parseHoldings(html, members), members, store);
+}
+
+function allocateHoldings(key, { date, percentages, total }, members, store = {}, source = '') {
   const missing = members.filter(m => !percentages.has(m.symbol));
   if (missing.length) {
     // Allocate only the unmatched share. Rounded totals can leave no residual.
@@ -75,8 +105,20 @@ function etfWeights(key, html, members, store = {}) {
   return {
     weights: Object.fromEntries(members.map(({ symbol }) => [symbol, percentages.get(symbol) / sum])),
     weightDate: date,
-    weightSource: funds[key].ticker + ' 持仓权重' + (missing.length ? '（新股估算补齐）' : '')
+    weightSource: source + funds[key].ticker + ' 持仓权重' + (missing.length ? '（新股估算补齐）' : '')
   };
+}
+
+async function fetchInvescoWeights(key, members, store) {
+  const { cusip } = funds[key];
+  const url = `https://dng-api.invesco.com/cache/v1/accounts/en_US/shareclasses/${cusip}/holdings/fund?idType=cusip&productType=ETF`;
+  const response = await fetch(url, {
+    headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(4000)
+  });
+  if (!response.ok || response.status === 206) throw new Error(`Invesco HTTP ${response.status}`);
+  const payload = await response.json();
+  if (payload?.cusip && payload.cusip !== cusip) throw new Error('Invesco ETF 代码不匹配');
+  return allocateHoldings(key, parseInvescoHoldings(payload, members), members, store, 'Invesco ');
 }
 
 async function fetchEtfWeights(key, members, store) {
@@ -93,4 +135,4 @@ async function fetchEtfWeights(key, members, store) {
   return etfWeights(key, await response.text(), members, store);
 }
 
-module.exports = { parseHoldings, etfWeights, fetchEtfWeights };
+module.exports = { parseHoldings, parseInvescoHoldings, etfWeights, fetchInvescoWeights, fetchEtfWeights };

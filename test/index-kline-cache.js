@@ -213,7 +213,9 @@ async function testDiskPersistence() {
   server.__multiDayCache.clear();
   setupContexts(friday);
   const payload = seedCanonical('overnight', friday, saturday, 13333);
-  server.persistCanonicalMultiDayCacheSync();
+  const writing = server.persistCanonicalMultiDayCache();
+  assert.equal(server.persistCanonicalMultiDayCache(), writing);
+  await writing;
   assert.equal(fs.existsSync(file), true);
   assert.equal(fs.existsSync(file + '.tmp'), false);
   const disk = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString('utf8'));
@@ -228,6 +230,48 @@ async function testDiskPersistence() {
   assert.ok(replay.elapsed < 400, 'disk-loaded replay took ' + replay.elapsed + 'ms');
   assert.equal(replay.payload.rows.at(-1).close, payload.rows.at(-1).close);
   await waitForIdle();
+}
+
+async function testSerialWrites() {
+  const write = fs.promises.writeFile;
+  let active = 0;
+  let peak = 0;
+  let writes = 0;
+  let second;
+  const fileBefore = fs.readFileSync(file);
+  try {
+    fs.promises.writeFile = async (...args) => {
+      active++;
+      peak = Math.max(peak, active);
+      if (++writes === 1) {
+        seedCanonical('regular', friday, saturday, 15200);
+        second = server.persistCanonicalMultiDayCache();
+      }
+      try {
+        return await write(...args);
+      } finally {
+        active--;
+      }
+    };
+    const first = server.persistCanonicalMultiDayCache();
+    await first;
+    assert.equal(second, first);
+    assert.equal(peak, 1);
+    assert.equal(writes, 2);
+    const disk = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)));
+    assert.equal(disk.entries['sox:v5:regular:canonical:' + friday].payload.price, 15201);
+    assert.ok(!fs.readFileSync(file).equals(fileBefore));
+    const good = fs.readFileSync(file);
+    fs.promises.writeFile = async (...args) => {
+      await write(...args);
+      throw new Error('simulated disk error');
+    };
+    await server.persistCanonicalMultiDayCache();
+    assert.deepEqual(fs.readFileSync(file), good);
+    assert.ok(!fs.existsSync(file + '.tmp'));
+  } finally {
+    fs.promises.writeFile = write;
+  }
 }
 
 function testForegroundWaitDefaultsAndOverride() {
@@ -325,9 +369,12 @@ async function main() {
     await testEtDateRolloverReuse();
     await testBoundedColdCacheFallback();
     await testDiskPersistence();
+    await testSerialWrites();
     await testFastModeDoesNotBlockOnHoliday();
     console.log('index kline cache tests passed');
   } finally {
+    await waitForIdle();
+    await server.persistCanonicalMultiDayCache();
     socket.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }

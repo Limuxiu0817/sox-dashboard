@@ -116,6 +116,7 @@ const els = {
   indexChartChange: document.getElementById('indexChartChange'),
   indexChartChangeValue: document.getElementById('indexChartChangeValue'),
   indexChartBasis: document.getElementById('indexChartBasis'),
+  indexChangePeriod: document.getElementById('indexChangePeriod'),
   indexChartRange: document.getElementById('indexChartRange'),
   indexChartHigh: document.getElementById('indexChartHigh'),
   indexChartLow: document.getElementById('indexChartLow'),
@@ -245,6 +246,44 @@ function comparePriceClass(value, previousClose) {
   return current > previous ? 'positive' : 'negative';
 }
 
+function usesSessionBase(stock, period) {
+  return period === 'post' || period === 'overnight' ||
+    (period === 'full' && Object.hasOwn(stock?.full || {}, 'basePrice'));
+}
+
+function stockQuote(stock, period) {
+  const value = stock?.[period] || {};
+  const price = /暂无/.test(value.label) ? null : positiveRangePrice(value.price);
+  const reported = Number.isFinite(value.changePct) ? value.changePct : null;
+  const sessionBase = usesSessionBase(stock, period);
+  const base = sessionBase ? positiveRangePrice(value.basePrice) : null;
+  let preClose = base ?? (sessionBase ? null : positiveRangePrice(stock?.prevClose));
+  if (!price) return { price, preClose, changeValue: null, changePct: null };
+
+  const percent = close => Math.round(((price - close) / close * 100) * 100) / 100;
+  // A retained pre quote normally belongs to the previous day. Prefer its
+  // exact prevClose if consistent, then check the latest completed close.
+  if (!base && reported !== null && (!preClose || percent(preClose) !== reported)) {
+    const latest = period === 'pre' && state.data?.session !== 'regular'
+      ? positiveRangePrice(stock?.regular?.price) : null;
+    preClose = latest && percent(latest) === reported ? latest : null;
+    if (!preClose && reported > -100 && value.label !== '上一交易日收盘') {
+      preClose = positiveRangePrice(price / (1 + reported / 100));
+    }
+  }
+  const delta = preClose ? price - preClose : null;
+  return {
+    price, preClose,
+    changeValue: base ? Math.round(delta * 1000) / 1000 : delta,
+    changePct: base ? percent(base) : reported ?? (preClose ? percent(preClose) : null)
+  };
+}
+
+function stockDirection(quote) {
+  // A small move can round to 0.00% while the price still differs from the close.
+  return metricClass(quote.changeValue || quote.changePct);
+}
+
 function traceMonotoneSeries(ctx, points) {
   if (!Array.isArray(points) || !points.length) return;
   ctx.beginPath();
@@ -338,8 +377,8 @@ function setFigure(el, text) {
 
 function compareBy(key) {
   return (a, b) => {
-    const av = a[key]?.changePct;
-    const bv = b[key]?.changePct;
+    const av = stockQuote(a, key).changePct;
+    const bv = stockQuote(b, key).changePct;
     const an = av === null || av === undefined ? -Infinity : av;
     const bn = bv === null || bv === undefined ? -Infinity : bv;
     return state.periodAsc ? an - bn : bn - an;
@@ -404,10 +443,10 @@ function createRow(symbol) {
   return { tr, cells };
 }
 
-function updateMetric(cell, sessionValue, sorted) {
-  const price = sessionValue?.price ?? null;
-  const changePct = sessionValue?.changePct ?? null;
-  const cls = price === null ? 'flat' : metricClass(changePct);
+function updateMetric(cell, quote, sorted) {
+  const price = quote.price ?? null;
+  const changePct = quote.changePct;
+  const cls = price === null ? 'flat' : stockDirection(quote);
   const signature = `${cls}|${changePct}|${price}|${sorted ? 1 : 0}`;
   if (cell.signature === signature) return;
   cell.signature = signature;
@@ -486,14 +525,14 @@ function renderTable() {
     entry.cells.mcap.title =
       stock.marketCapCurrency === 'HKD' ? '港元市值' : stock.marketCapCurrency === 'USD' ? '美元市值' : '';
     PERIOD_KEYS.forEach((key) => {
-      updateMetric(entry.cells.periods[key], stock[key], !state.weightSort && key === state.sortKey);
+      updateMetric(entry.cells.periods[key], stockQuote(stock, key), !state.weightSort && key === state.sortKey);
     });
-    const quote = stock[indexChartPeriodKey()];
+    const period = indexChartPeriodKey();
+    const quote = stockQuote(stock, period);
     const price = [quote?.price, stock.full?.price, stock.regular?.price]
       .find(value => Number.isFinite(value) && value > 0);
     setFigure(entry.cells.liveValue, formatPrice(price));
-    const displayedChange = quote?.changePct;
-    entry.cells.price.className = `price-col live-${metricClass(displayedChange)}`;
+    entry.cells.price.className = `price-col live-${stockDirection(quote)}`;
     setFigure(entry.cells.weight, formatWeight(stock.indexWeightPct));
     entry.cells.weight.classList.toggle('sorted', Boolean(state.weightSort));
     return { entry, symbol: stock.symbol };
@@ -659,18 +698,19 @@ function renderQuoteMode() {
     els.sessionBadge.classList.toggle('inspect', true);
     return;
   }
-  const closed = isReplay(state.indexChartMeta);
-  const badge = closed ? replayBadge(state.indexChartMeta) : '历史回放';
-  if (els.phoneSession) els.phoneSession.textContent = closed ? badge : state.data?.sessionLabel || '--';
+  const history = loadedFullHistory(state.indexChartMeta);
+  const replay = history || isReplay(state.indexChartMeta);
+  const badge = replay ? replayBadge(state.indexChartMeta) : '历史回放';
+  if (els.phoneSession) els.phoneSession.textContent = replay ? badge : state.data?.sessionLabel || '--';
   if (els.phoneRefreshHint) {
-    els.phoneRefreshHint.textContent = closed
-      ? '非交易时段'
+    els.phoneRefreshHint.textContent = replay
+      ? (history && state.data?.session !== 'closed' ? '历史走势' : '非交易时段')
       : state.data?.lastUpdated
         ? `${Math.max(1, Number(state.data.nextRefreshIn) || 1)} 秒刷新`
         : '等待数据';
   }
 
-  const live = !closed && viewIsLive();
+  const live = !replay && viewIsLive();
   els.sessionBadge.textContent = live ? '实时更新' : badge;
   els.sessionBadge.classList.toggle('open', live);
   els.sessionBadge.classList.toggle('inspect', false);
@@ -757,6 +797,10 @@ function multiDayFullDay(payload) {
   return payload?.period === 'full' && (Boolean(payload.multiDay) || Number(payload.days) > 1);
 }
 
+function loadedFullHistory(payload) {
+  return multiDayFullDay(payload) && payload.rows?.length > 0;
+}
+
 function indexQuote(payload, point) {
   if (!replayFullDay(payload)) return payload;
   const preClose = payload.regularPreClose ?? payload.preClose;
@@ -770,11 +814,14 @@ function indexQuote(payload, point) {
 function indexQuoteBasis(payload, inspecting = false) {
   if (inspecting || !payload) return '';
   if (replayFullDay(payload)) return '官方收盘';
-  if (isReplay(payload) && multiDayFullDay(payload)) return '全天结束价';
+  if (loadedFullHistory(payload)) return '全天结束价';
   return '';
 }
 
 function renderIndexQuoteBasis(payload, inspecting = Boolean(state.indexInspect?.active)) {
+  const history = loadedFullHistory(payload);
+  if (els.indexChangePeriod) els.indexChangePeriod.hidden = inspecting || !history;
+  els.indexChartRange?.classList.toggle('full-history', history);
   const el = els.indexChartBasis;
   if (!el) return;
   const label = indexQuoteBasis(payload, inspecting);
@@ -869,9 +916,9 @@ function inspectIndexQuote(payload, row) {
 
 function inspectModalQuote(row) {
   const stock = state.data?.stocks?.find((item) => item.symbol === state.modalStockSymbol);
-  const preClose = Number(stock?.prevClose);
-  const price = Number(row?.close);
-  const changeValue = Number.isFinite(price) && Number.isFinite(preClose) ? price - preClose : null;
+  const { preClose } = stockQuote(stock, state.modalPeriod);
+  const price = positiveRangePrice(row?.close);
+  const changeValue = Number.isFinite(price) && preClose > 0 ? price - preClose : null;
   const changePct = Number.isFinite(price) && preClose > 0 ? ((price - preClose) / preClose) * 100 : null;
   return { price, preClose, changeValue, changePct };
 }
@@ -1043,12 +1090,7 @@ function applyModalInspectQuote() {
   if (!state.modalInspect.active || !row) return;
   const quote = inspectModalQuote(row);
   state.modalInspectLabel = inspectLabelFor(row, { market: state.modalMarket });
-  els.modalPrice.className = `modal-price ${comparePriceClass(quote.price, quote.preClose)}`;
-  setFigure(els.modalPrice, formatPrice(quote.price));
-  els.modalChange.className = `modal-change ${metricClass(quote.changePct)}`;
-  els.modalChangeValue.className = `modal-change-value ${metricClass(quote.changePct)}`;
-  setFigure(els.modalChange, formatPct(quote.changePct));
-  setFigure(els.modalChangeValue, formatChangeValue(quote.changeValue));
+  renderModalQuote(quote);
   if (els.modalInspectBadge) {
     els.modalInspectBadge.hidden = false;
     els.modalInspectBadge.textContent = state.modalInspectLabel;
@@ -1834,8 +1876,13 @@ function drawMinuteChart(rows, bounds) {
   const textColor = style.getPropertyValue('--muted').trim() || '#647282';
   const surfaceColor = style.getPropertyValue('--surface').trim() || '#ffffff';
   const borderColor = style.getPropertyValue('--border-soft').trim() || '#edf1f5';
-  const lineColor =
-    values[values.length - 1] >= values[0]
+  const liveStock = state.data?.stocks?.find((item) => item.symbol === state.modalStockSymbol);
+  const { preClose: previousClose } = stockQuote(liveStock, state.modalPeriod);
+  const extended = usesSessionBase(liveStock, state.modalPeriod);
+  const lineBase = extended ? previousClose : values[0];
+  const lastPrice = validRows[validRows.length - 1].close;
+  const lineColor = extended && (!lineBase || lastPrice === lineBase) ? textColor :
+    lastPrice >= lineBase
       ? style.getPropertyValue('--up').trim() || '#07865b'
       : style.getPropertyValue('--down').trim() || '#d0342c';
   const markerHighColor = style.getPropertyValue('--marker-high').trim() || '#c88700';
@@ -1855,13 +1902,12 @@ function drawMinuteChart(rows, bounds) {
   });
   const latestVwap = [...vwapValues].reverse().find((value) => Number.isFinite(value));
   setFigure(els.modalVwap, formatPrice(latestVwap));
-  const liveStock = state.data?.stocks?.find((item) => item.symbol === state.modalStockSymbol);
   const livePrice = liveStock?.[state.modalPeriod]?.price;
   const liveRangeHigh = positiveRangePrice(liveStock?.[state.modalPeriod]?.high);
   const liveRangeLow = positiveRangePrice(liveStock?.[state.modalPeriod]?.low);
-  const previousClose = Number(liveStock?.prevClose);
   const livePeriod = isLiveModalPeriod();
   const scaleValues = [...values, ...vwapValues.filter((value) => Number.isFinite(value))];
+  if (extended && previousClose > 0) scaleValues.push(previousClose);
   if (candleMode) {
     scaleValues.push(
       ...plotRows.flatMap((row) => [row.high, row.low, row.open, row.close]).filter(Number.isFinite)
@@ -1873,7 +1919,6 @@ function drawMinuteChart(rows, bounds) {
   const min = Math.min(...scaleValues);
   const max = Math.max(...scaleValues);
   const firstPrice = validRows[0].close;
-  const lastPrice = validRows[validRows.length - 1].close;
   const periodHigh = resolvePeriodRange(
     liveRangeHigh,
     validRows.map((row) => positiveRangePrice(row.high) ?? row.close),
@@ -1886,7 +1931,7 @@ function drawMinuteChart(rows, bounds) {
   );
   const endText = livePeriod ? '--' : lastPrice.toFixed(2);
   els.summaryStart.className = comparePriceClass(firstPrice, previousClose);
-  els.summaryEnd.className = comparePriceClass(endText, previousClose);
+  els.summaryEnd.className = comparePriceClass(livePeriod ? '--' : lastPrice, previousClose);
   els.summaryRangeHigh.className = comparePriceClass(periodHigh, previousClose);
   els.summaryRangeLow.className = comparePriceClass(periodLow, previousClose);
   setFigure(els.summaryStart, firstPrice.toFixed(2));
@@ -1954,6 +1999,18 @@ function drawMinuteChart(rows, bounds) {
     ctx.stroke();
   });
   ctx.restore();
+
+  if (extended && previousClose >= paddedMin && previousClose <= paddedMax && previousClose > 0) {
+    ctx.save();
+    ctx.strokeStyle = textColor;
+    ctx.globalAlpha = 0.6;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(padX, yAt(previousClose));
+    ctx.lineTo(rightX, yAt(previousClose));
+    ctx.stroke();
+    ctx.restore();
+  }
 
   const linePoints = validRows.map((row, index) => ({
     x: xAt(index),
@@ -2109,8 +2166,6 @@ function resetChartView(message) {
   setFigure(els.summaryEnd, '--');
   setFigure(els.summaryRangeHigh, '--');
   setFigure(els.summaryRangeLow, '--');
-  setFigure(els.summaryHigh, '--');
-  setFigure(els.summaryLow, '--');
   if (message) {
     els.chartMessage.textContent = message;
     els.chartMessage.hidden = false;
@@ -2265,10 +2320,7 @@ async function loadStockMeta(symbol) {
     }
     return meta;
   } catch {
-    if (state.modalStockSymbol === symbol) {
-      setFigure(els.summaryHigh, '--');
-      setFigure(els.summaryLow, '--');
-    }
+    // 打开弹窗时已清空。较早的失败请求不能擦掉后来命中的缓存。
     return null;
   }
 }
@@ -2284,6 +2336,8 @@ async function openStockModal(symbol) {
   state.modalPeriod = normalizeSession(state.data?.session);
   state.modalPeriodManual = false;
   renderChartTabs();
+  setFigure(els.summaryHigh, '--');
+  setFigure(els.summaryLow, '--');
   resetChartView('正在读取分时…');
   updateModalHeader();
   loadStockMeta(symbol);
@@ -2315,34 +2369,19 @@ function updateModalHeader() {
   }
   const stock = state.data.stocks.find((item) => item.symbol === state.modalStockSymbol);
   if (!stock) return;
-  const periodValue = stock[state.modalPeriod] || {};
-  els.modalPrice.className = `modal-price ${comparePriceClass(
-    periodValue.price,
-    stock.prevClose
-  )}`;
-  setFigure(els.modalPrice, formatPrice(periodValue.price));
-  if (isLiveModalPeriod()) {
-    els.modalChange.className = `modal-change ${metricClass(periodValue.changePct)}`;
-    els.modalChangeValue.className = `modal-change-value ${metricClass(periodValue.changePct)}`;
-    setFigure(els.modalChange, formatPct(periodValue.changePct));
-    setFigure(
-      els.modalChangeValue,
-      formatChangeValue(
-        Number.isFinite(periodValue.price) && Number.isFinite(stock.prevClose)
-          ? periodValue.price - stock.prevClose
-          : null
-      )
-    );
-  } else {
-    els.modalChange.className = 'modal-change flat';
-    els.modalChange.textContent = '';
-    els.modalChange.classList.remove('is-empty');
-    els.modalChangeValue.className = 'modal-change-value flat';
-    els.modalChangeValue.textContent = '';
-    els.modalChangeValue.classList.remove('is-empty');
-  }
-  setFigure(els.summaryPrevClose, formatPrice(stock.prevClose));
+  renderModalQuote(stockQuote(stock, state.modalPeriod));
   setFigure(els.summaryMarketCap, formatMarketCap(stock.marketCap));
+}
+
+function renderModalQuote(quote) {
+  const direction = stockDirection(quote);
+  els.modalPrice.className = `modal-price ${direction}`;
+  setFigure(els.modalPrice, formatPrice(quote.price));
+  setFigure(els.summaryPrevClose, formatPrice(quote.preClose));
+  els.modalChange.className = `modal-change ${direction}`;
+  els.modalChangeValue.className = `modal-change-value ${direction}`;
+  setFigure(els.modalChange, formatPct(quote.changePct));
+  setFigure(els.modalChangeValue, formatChangeValue(quote.changeValue));
 }
 
 function renderStatus() {
@@ -2510,9 +2549,11 @@ function renderAiSectorPanel() {
       const symbol = document.createElement('b');
       symbol.textContent = member.symbol;
       const memberChange = document.createElement('i');
-      const memberAvailable = Number.isFinite(member.changePct);
-      memberChange.className = memberAvailable ? metricClass(member.changePct) : 'flat is-empty';
-      memberChange.textContent = memberAvailable ? formatPct(member.changePct) : '--';
+      const stock = state.data.stocks.find(item => item.symbol === member.symbol);
+      const quote = stock ? stockQuote(stock, period) : member;
+      const memberAvailable = Number.isFinite(quote.changePct);
+      memberChange.className = memberAvailable ? stockDirection(quote) : 'flat is-empty';
+      memberChange.textContent = memberAvailable ? formatPct(quote.changePct) : '--';
       chip.title = member.name || member.symbol;
       chip.append(symbol, memberChange);
       members.appendChild(chip);

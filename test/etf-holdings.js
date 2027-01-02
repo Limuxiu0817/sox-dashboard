@@ -5,7 +5,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { parseHoldings, etfWeights } = require('../etf-holdings');
+const { parseHoldings, parseInvescoHoldings, etfWeights } = require('../etf-holdings');
 const { GIW_SOURCE, GIW_WEIGHT_SOURCE } = require('../index-constituents');
 process.env.SOX_SKIP_LISTEN = '1';
 process.env.FUTU_PORT = '0';
@@ -96,6 +96,7 @@ async function testSync(key) {
   global.fetch = async (url, options) => {
     if (url.startsWith('https://hq.sinajs.cn/')) return new Response('');
     if (options.method === 'POST') return Response.json(giw);
+    if (url.includes('dng-api.invesco.com')) return new Response('', { status: 503 });
     calls.push({ url, options });
     requested();
     await blocked;
@@ -197,6 +198,111 @@ async function testSync(key) {
   Date.now = () => start;
 }
 
+function invesco(members, asOf = '2026-12-18') {
+  return {
+    effectiveBusinessDate: asOf,
+    effectiveDate: '2026-12-17T00:00:00Z',
+    holdings: members.map(({ symbol }, i) => ({
+      ticker: ' ' + symbol.toLowerCase() + ' ', securityTypeName: i ? 'Common Stock' : 'ADR',
+      percentageOfTotalNetAssets: String(i ? 90 / (members.length - 1) : 10)
+    }))
+  };
+}
+
+function testInvescoParsing() {
+  const members = [{ symbol: 'BRK-B' }, { symbol: 'NVDA' }];
+  const payload = invesco(members);
+  payload.holdings[0].ticker = 'brk.b';
+  for (const type of ['Cash', 'Money Market Fund', 'Equity Swap', 'Stock Option', 'Bond']) {
+    payload.holdings.push({ ticker: 'NVDA', securityTypeName: type, percentageOfTotalNetAssets: 5 });
+  }
+  for (const ticker of [null, '', 'USD', 'UNKNOWN']) {
+    payload.holdings.push({ ticker, percentageOfTotalNetAssets: 5 });
+  }
+  for (const value of [0, -2, 'NaN']) {
+    payload.holdings.push({ ticker: 'NVDA', percentageOfTotalNetAssets: value });
+  }
+  const parsed = parseInvescoHoldings(payload, members);
+  assert.equal(parsed.date, '2026-12-18');
+  assert.equal(parsed.percentages.get('BRK-B'), 10);
+  assert.equal(parsed.total, 100);
+  delete payload.effectiveBusinessDate;
+  assert.equal(parseInvescoHoldings(payload, members).date, weightDate);
+  for (const bad of [
+    {}, { ...payload, effectiveBusinessDate: '2026-02-30' },
+    { ...payload, holdings: payload.holdings.slice(1) },
+    { ...payload, holdings: payload.holdings.concat(payload.holdings[0]) }
+  ]) assert.throws(() => parseInvescoHoldings(bad, members), /ETF/);
+}
+
+async function testInvescoPriority(key) {
+  const start = Date.now();
+  const localDir = fs.mkdtempSync(path.join(dir, 'daily-'));
+  const members = lists[key];
+  const def = {
+    key, expectedLength: members.length, snapshotFile: path.join(localDir, 'quotes.json'),
+    constituentsFile: require.resolve(key === 'sox' ? '../constituents.json' : '../ndx_constituents.json')
+  };
+  const contexts = { [key]: server.buildContext(def, localDir) };
+  server.__setContexts(contexts);
+  const cusip = key === 'sox' ? '46138G615' : '46090E103';
+  const url = 'https://dng-api.invesco.com/cache/v1/accounts/en_US/shareclasses/' + cusip +
+    '/holdings/fund?idType=cusip&productType=ETF';
+  const calls = [];
+  let asOf = '2026-12-18';
+  let backupDate = 'December 17';
+  global.fetch = async (address, options) => {
+    calls.push(address);
+    if (options.method === 'POST') return Response.json({
+      aaData: members.map(({ symbol }) => ({ Symbol: symbol, Name: symbol }))
+    });
+    if (address === url) return Response.json({ cusip, ...invesco(members, asOf) });
+    const html = key === 'sox' ? table(members, 13, 3) : table(members, 5, 0.95);
+    return new Response(html.replace('December 17', backupDate));
+  };
+  await server.syncIndexConstituent(key);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1], url);
+  const meta = (await data(key)).indexWeightMeta;
+  assert.match(meta.weightSource, /^Invesco /);
+  assert.equal(meta.weightDate, asOf);
+  const weights = server.indexWeightsForDate(key);
+  near(weights[members[0].symbol], 0.1);
+  // 较旧、同日低优先级或未来持仓都不能替换快照。
+  for (const date of ['2026-12-17', '2026-12-22']) {
+    asOf = date;
+    backupDate = 'December 18';
+    await server.syncIndexConstituent(key);
+    assert.match(calls.at(-1), /companiesmarketcap/);
+    assert.equal((await data(key)).indexWeightMeta.weightSource, meta.weightSource);
+    assert.deepEqual(server.indexWeightsForDate(key), weights);
+  }
+  Date.now = () => start + 14 * 86400000;
+  asOf = '2026-12-21';
+  backupDate = 'December 22';
+  assert.ok((await server.syncIndexConstituent(key)).weightError);
+  for (const restart of [false, true]) {
+    if (restart) contexts[key] = server.buildContext(def, localDir);
+    for (const [i, { symbol }] of members.entries()) contexts[key].store[symbol].marketCap = 1e9 * (i + 1);
+    assert.deepEqual(server.indexWeightsForDate(key), weights);
+    const restored = (await data(key)).indexWeightMeta;
+    assert.equal(restored.weightDate, meta.weightDate);
+    assert.equal(restored.weightSource, meta.weightSource);
+  }
+  const replacement = members.map(({ symbol }, i) => ({ Symbol: i ? symbol : 'NEXT', Name: symbol }));
+  global.fetch = async (address, options) => {
+    if (options.method === 'POST') return Response.json({ aaData: replacement });
+    throw new Error('offline');
+  };
+  assert.ok((await server.syncIndexConstituent(key)).changed);
+  contexts[key] = server.buildContext(def, localDir);
+  const carried = server.indexWeightsForDate(key);
+  near(carried.NEXT, weights[members[0].symbol]);
+  near(carried[members[1].symbol], weights[members[1].symbol]);
+  assert.match((await data(key)).indexWeightMeta.weightSource, /名单调整估算/);
+  Date.now = () => start;
+}
+
 async function testLocalFallback() {
   const localDir = fs.mkdtempSync(path.join(dir, 'local-'));
   const def = {
@@ -225,6 +331,8 @@ async function main() {
   Date.now = () => Date.parse(tradeDate + 'T09:45:00-05:00');
   console.warn = message => warnings.push(message);
   testParsing();
+  testInvescoParsing();
+  for (const key of ['sox', 'ndx']) await testInvescoPriority(key);
   await testLocalFallback();
   for (const key of ['sox', 'ndx']) await testSync(key);
   console.log('ETF parsing, GIW names-only sync, 30/30 and 96/101 holdings, restart and fallback tests passed');
