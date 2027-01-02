@@ -18,7 +18,10 @@ function normalized(rows) {
 function fallbackWeights(key, members, date) {
   // Use the last published close before the session, not a future rebalance.
   const asOf = date ? seedDates.findLast(d => d < date) || seedDates[0] : lastSeedDate;
-  const seed = seeds[asOf][key];
+  return adaptWeights(seeds[asOf][key], members);
+}
+
+function adaptWeights(seed, members) {
   // A new listing may reach the membership feed before the weights feed.
   const symbols = new Set(members.map(member => member.symbol));
   const replacements = Object.keys(seed).filter(symbol => !symbols.has(symbol))
@@ -159,5 +162,5 @@ function weightCoverage(weights, members) {
 }
 
 module.exports = {
-  lastSeedDate, fallbackWeights, officialWeight, validatedWeights, modifiedWeights, boardWeights, rankedMembers, weightCoverage
+  lastSeedDate, fallbackWeights, adaptWeights, officialWeight, validatedWeights, modifiedWeights, boardWeights, rankedMembers, weightCoverage
 };

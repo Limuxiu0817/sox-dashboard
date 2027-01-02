@@ -1,12 +1,12 @@
 const http = require('http');
 const { createDailyCloses } = require('./index-closes');
 const {
-  lastSeedDate, fallbackWeights, validatedWeights, modifiedWeights, boardWeights, rankedMembers, weightCoverage
+  lastSeedDate, fallbackWeights, adaptWeights, validatedWeights, modifiedWeights, boardWeights, rankedMembers, weightCoverage
 } = require('./index-weights');
 const {
   GIW_SOURCE, GIW_WEIGHT_SOURCE, parseGiw, mergeConstituents, loadSnapshot, saveSnapshot
 } = require('./index-constituents');
-const { fetchEtfWeights } = require('./etf-holdings');
+const { fetchInvescoWeights, fetchEtfWeights } = require('./etf-holdings');
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
@@ -660,7 +660,8 @@ function usableWeightDate(weightDate, date) {
 function syncedSelection(ctx, date) {
   const latest = [...(ctx.weightHistory?.keys() || [])].filter(d => d <= date).sort().at(-1);
   const entry = ctx.weightHistory?.get(latest);
-  if (entry && usableWeightDate(entry.weightDate, date)) return entry;
+  // 七天有效期只约束新下载。已验证的历史篮子在下一次成功同步前持续有效。
+  if (entry && entry.weightDate <= date) return entry;
 }
 
 // A valid GIW list is committed before any ETF request. The second commit
@@ -674,6 +675,15 @@ async function publishIndexUpdate(indexKey, ctx, tradeDate, { rows, selection })
   const changed = added.length > 0 || removed.length > 0;
   const history = changed ? new Map() : new Map(ctx.weightHistory);
   const old = syncedSelection(ctx, tradeDate);
+  // GIW 有新名单却无权重时，先保留旧组合，用原有的换股规则补齐新成员。
+  if (changed && !selection && old) {
+    const suffix = '（名单调整估算）';
+    selection = {
+      weightDate: old.weightDate,
+      weightSource: old.weightSource.endsWith(suffix) ? old.weightSource : old.weightSource + suffix,
+      weights: adaptWeights(old.weights, rows)
+    };
+  }
   const weightsChanged = Boolean(selection && (selection.weightSource !== old?.weightSource ||
     selection.weightDate !== old?.weightDate || !sameWeights(old?.weights, selection.weights)));
   if (weightsChanged) rememberBoundedCache(history, tradeDate, selection, 24);
@@ -735,20 +745,27 @@ async function updateIndexConstituent(indexKey, ctx, onChange) {
     if (backwards) return result;
   }
 
-  try {
-    const etf = await fetchEtfWeights(indexKey, ctx.constituents, ctx.store);
-    const old = syncedSelection(ctx, tradeDate);
-    if (!usableWeightDate(etf.weightDate, tradeDate)) {
-      throw new Error('ETF 持仓日期超出有效范围');
+  const errors = [];
+  const old = syncedSelection(ctx, tradeDate);
+  for (const fetchWeights of [fetchInvescoWeights, fetchEtfWeights]) {
+    let etf;
+    try {
+      etf = await fetchWeights(indexKey, ctx.constituents, ctx.store);
+      if (!usableWeightDate(etf.weightDate, tradeDate) || (old && etf.weightDate < old.weightDate)) {
+        throw new Error('ETF 持仓日期超出有效范围或早于快照');
+      }
+    } catch (err) {
+      errors.push(err.message);
+      continue;
     }
-    if (old && (etf.weightDate < old.weightDate ||
-        (old.weightSource === GIW_WEIGHT_SOURCE && etf.weightDate === old.weightDate))) return result;
+    if (old?.weightDate === etf.weightDate && (old.weightSource === GIW_WEIGHT_SOURCE ||
+        (fetchWeights === fetchEtfWeights && old.weightSource.startsWith('Invesco ')))) return result;
     const update = await publishIndexUpdate(indexKey, ctx, tradeDate, { selection: etf });
-    result.weightsChanged = update.weightsChanged;
-  } catch (err) {
-    warnSync(ctx, indexKey, '沿用有效快照或估算权重。' + err.message, '权重');
-    result.weightError = err.message;
+    result.weightsChanged ||= update.weightsChanged;
+    return result;
   }
+  result.weightError = errors.join('；');
+  warnSync(ctx, indexKey, '优先沿用已同步快照。' + result.weightError, '权重');
   return result;
 }
 
@@ -1474,9 +1491,20 @@ async function readMinuteSnapshotStreaming(filePath, now = Date.now()) {
   return parser.indexes;
 }
 
+function cleanupMinuteTemps() {
+  for (const suffix of ['.json.tmp', '.tmp', '.stream.tmp']) {
+    try {
+      fs.unlinkSync(MINUTE_SNAPSHOT_FILE + suffix);
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.error('清理分钟线临时文件失败。', err.message);
+    }
+  }
+}
+
 async function loadMinuteSnapshots() {
   if (minuteSnapshotLoaded) return;
   minuteSnapshotLoaded = true;
+  cleanupMinuteTemps();
   try {
     minuteSnapshot = { indexes: await readMinuteSnapshotStreaming(MINUTE_SNAPSHOT_FILE) };
   } catch (err) {
@@ -1598,7 +1626,7 @@ function* minuteSnapshotChunks() {
 }
 
 function persistMinuteSnapshots() {
-  if (minutePersistInFlight || !contexts) return;
+  if (shuttingDown || minutePersistInFlight || !contexts) return;
   const now = Date.now();
   if (now - minutePersistTimestamp < MINUTE_PERSIST_MS) return;
   minutePersistTimestamp = now;
@@ -1610,7 +1638,7 @@ function persistMinuteSnapshots() {
     console.error('生成分钟线缓存失败。', err.message);
     return;
   }
-  const tempFile = `${MINUTE_SNAPSHOT_FILE}.tmp`;
+  const tempFile = MINUTE_SNAPSHOT_FILE + '.stream.tmp';
   stream.pipeline(
     stream.Readable.from(minuteSnapshotChunks()),
     zlib.createGzip({ level: 6 }),
@@ -1621,6 +1649,7 @@ function persistMinuteSnapshots() {
         console.error('写入分钟线缓存失败。', err.message);
         return;
       }
+      if (shuttingDown) return;
       fs.rename(tempFile, MINUTE_SNAPSHOT_FILE, (renameError) => {
         minutePersistInFlight = false;
         if (renameError) console.error('替换分钟线缓存失败。', renameError.message);
@@ -1645,24 +1674,23 @@ function persistMinuteSnapshotsSync() {
   try {
     ensureDirs();
     writeMinuteSnapshotJsonSync(tempJson);
-    const gzipResult = spawnSync('gzip', ['-c', '-6', tempJson], {
-      maxBuffer: 64 * 1024 * 1024
-    });
-    if (gzipResult.status === 0 && gzipResult.stdout?.length) {
-      fs.writeFileSync(tempFile, gzipResult.stdout);
-    } else {
-      const compressed = zlib.gzipSync(fs.readFileSync(tempJson), { level: 6 });
-      fs.writeFileSync(tempFile, compressed);
+    const fd = fs.openSync(tempFile, 'w');
+    try {
+      const result = spawnSync('gzip', ['-c', '-6', tempJson], {
+        stdio: ['ignore', fd, 'pipe']
+      });
+      if (result.error) throw result.error;
+      if (result.status !== 0 || !fs.fstatSync(fd).size) {
+        throw new Error(result.stderr?.toString().trim() || 'gzip 未成功完成');
+      }
+    } finally {
+      fs.closeSync(fd);
     }
     fs.renameSync(tempFile, MINUTE_SNAPSHOT_FILE);
   } catch (err) {
     console.error('退出前保存分钟线缓存失败。', err.message);
   } finally {
-    try {
-      if (fs.existsSync(tempJson)) fs.unlinkSync(tempJson);
-    } catch {
-      // ignore cleanup failures during shutdown
-    }
+    cleanupMinuteTemps();
   }
 }
 
@@ -2232,6 +2260,11 @@ function sessionBounds(period, referenceTimestamp) {
 
 function subSessionBounds(fullBounds, period) {
   if (!fullBounds || !Number.isFinite(fullBounds.end) || period === 'full') return fullBounds;
+  // 提前收盘日的 19:59 已过盘后结束，按全天左端定位前一晚的夜盘。
+  if (period === 'overnight' && Number.isFinite(fullBounds.start)) {
+    const overnight = sessionBounds('overnight', fullBounds.start + 60000);
+    return { start: fullBounds.start, end: overnight.end };
+  }
   return sessionBounds(period, fullBounds.end - 60000);
 }
 
@@ -2456,12 +2489,17 @@ function appendMinutePoint(stock, period, price, changePct, timestamp) {
   if (series.length > cap) series.splice(0, series.length - cap);
 }
 
+// Keep source provenance out of the stock/minute snapshots used for index calculations.
+// In particular, sessionBase can be a live price masquerading as prevClose.
+const quoteInputs = new WeakMap();
+const reportedAfterRates = new WeakMap();
+
 function mergeFutu(stock, row, session, etLabel, list, now) {
   const nowTs = now.getTime();
   const market = String(row.market || marketForSymbol(stock.symbol)).toUpperCase() === 'HK' ? 'HK' : 'US';
   const priorClose = num(row.prevClose);
   const lastPrice = num(row.lastPrice);
-  // 所有时段的涨跌幅都以最近交易日收盘价为基准；盘前不能再拿上一笔常规盘价格当基准。
+  quoteInputs.set(stock, { priorClose, lastPrice, session });
   const sessionBase = priorClose || lastPrice;
   const marketCap = num(row.marketCap);
   const prePrice = num(row.prePrice);
@@ -2570,6 +2608,9 @@ function mergeFutu(stock, row, session, etLabel, list, now) {
       afterHigh,
       afterLow
     );
+    if (session !== 'post' && !row.afterTime && num(row.afterChangeRate) !== null) {
+      reportedAfterRates.set(stock.post, num(row.afterChangeRate));
+    }
     if (session === 'post') {
       appendMinutePoint(
         stock,
@@ -2674,6 +2715,7 @@ function mergeSina(stock, quote, session, nowIso, etLabel, list, now) {
   const nowTs = now.getTime();
   const lastPrice = quote.regularPrice;
   const priorPriorClose = quote.prevClose;
+  quoteInputs.set(stock, { priorClose: priorPriorClose, lastPrice, session });
   const sessionBase = priorPriorClose || lastPrice;
   const extPrice = quote.extPrice;
   resetForNewDay(stock, sessionBase);
@@ -3145,10 +3187,24 @@ function hkWallToEpoch(year, month, day, hour, minute) {
   return Date.UTC(year, month - 1, day, hour, minute) - 8 * 60 * 60 * 1000;
 }
 
+// HKEX 年度休市表（仅列工作日），半日市按连续交易结束时刻封口。
+const HK_HOLIDAYS = new Set([
+  '2026-01-01', '2026-02-17', '2026-02-18', '2026-02-19', '2026-04-03', '2026-04-06',
+  '2026-04-07', '2026-05-01', '2026-05-25', '2026-06-19', '2026-07-01', '2026-10-01',
+  '2026-10-19', '2026-12-25',
+  '2027-01-01', '2027-02-08', '2027-02-09', '2027-03-26', '2027-03-29', '2027-04-05',
+  '2027-05-13', '2027-06-09', '2027-07-01', '2027-09-16', '2027-10-01', '2027-10-08',
+  '2027-12-27'
+]);
+const HK_HALF_DAYS = new Set([
+  '2026-02-16', '2026-12-24', '2026-12-31', '2027-02-05', '2027-12-24', '2027-12-31'
+]);
+
 function hongKongSessionBounds(period, referenceTimestamp = Date.now()) {
   const parts = getHkParts(new Date(referenceTimestamp));
   const day = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
-  while (day.getUTCDay() === 0 || day.getUTCDay() === 6) {
+  while (day.getUTCDay() === 0 || day.getUTCDay() === 6 ||
+         HK_HOLIDAYS.has(day.toISOString().slice(0, 10))) {
     day.setUTCDate(day.getUTCDate() - 1);
   }
   const date = {
@@ -3157,7 +3213,8 @@ function hongKongSessionBounds(period, referenceTimestamp = Date.now()) {
     day: day.getUTCDate()
   };
   const start = hkWallToEpoch(date.year, date.month, date.day, 9, 30);
-  const end = hkWallToEpoch(date.year, date.month, date.day, 16, 0);
+  const end = hkWallToEpoch(date.year, date.month, date.day,
+    HK_HALF_DAYS.has(formatDateParts(date)) ? 12 : 16, 0);
   return { start, end };
 }
 
@@ -3195,13 +3252,8 @@ function formatMarketTimestamp(timestamp, market = 'US') {
 }
 
 function isHongKongMarketOpen(timestamp = Date.now()) {
-  const parts = getHkParts(new Date(timestamp));
-  return (
-    parts.weekday >= 1 &&
-    parts.weekday <= 5 &&
-    parts.minutes >= 570 &&
-    parts.minutes < 960
-  );
+  const { start, end } = hongKongSessionBounds('regular', timestamp);
+  return timestamp >= start && timestamp < end;
 }
 
 // 东方财富的美股分钟时间使用北京时间，统一转成美东壁钟时间供图表直接展示。
@@ -3803,15 +3855,28 @@ async function fetchSinaIndexQuote(indexKey) {
   return result;
 }
 
+const indexQuoteFailures = new Map();
+
 async function fetchIndexQuoteFallback(indexKey) {
+  const failure = indexQuoteFailures.get(indexKey);
+  if (failure?.until > Date.now()) {
+    const cached = cachedIndexQuote(indexKey);
+    if (cached) return { ...cached, stale: true };
+    throw new Error(failure.message);
+  }
   const errors = [];
   for (const fetcher of [fetchEastmoneyIndexQuote, fetchSinaIndexQuote]) {
     try {
-      return await fetcher(indexKey);
+      const quote = await fetcher(indexKey);
+      indexQuoteFailures.delete(indexKey);
+      return quote;
     } catch (err) {
       errors.push(err.message);
     }
   }
+  indexQuoteFailures.set(indexKey, {
+    until: Date.now() + 90000, message: errors.join('；') || '指数快照暂不可用'
+  });
   const cached = cachedIndexQuote(indexKey);
   if (cached) {
     console.error(`${indexKey.toUpperCase()} 指数快照刷新失败，沿用上一份缓存。`, errors.join('；'));
@@ -3957,9 +4022,6 @@ function buildSyntheticIndexSeries(
     });
     const snapshot = stock?.[period];
     const snapshotPrice = num(snapshot?.price);
-    const snapshotChangePct = realIndex
-      ? (pct(basePrice, snapshotPrice) ?? num(snapshot?.changePct))
-      : num(snapshot?.changePct);
     const parsedSnapshotTime =
       parseEtTimestamp(snapshot?.label) ?? parseEtTimestamp(snapshot?.time);
     const snapshotTime = Number.isFinite(parsedSnapshotTime)
@@ -3968,14 +4030,14 @@ function buildSyntheticIndexSeries(
     const snapshotBounds =
       explicitBounds ||
       sessionBounds(period, livePeriod ? nowTs : snapshotTime);
-    const snapshotInBounds =
-      snapshotTime >= snapshotBounds.start && snapshotTime <= snapshotBounds.end;
-    const pointsInBounds = points.filter(
-      (point) =>
-        Number.isFinite(point.timestamp) &&
-        point.timestamp >= snapshotBounds.start &&
-        point.timestamp <= snapshotBounds.end
-    );
+    const rightOpen = indexKey === 'ai' && ['pre', 'post', 'overnight'].includes(period);
+    const inBounds = ts => ts >= snapshotBounds.start &&
+      (rightOpen ? ts < snapshotBounds.end : ts <= snapshotBounds.end);
+    const snapshotInBounds = inBounds(snapshotTime);
+    const snapshotChangePct = realIndex
+      ? (pct(basePrice, snapshotPrice) ?? num(snapshot?.changePct))
+      : rightOpen && snapshotTime >= snapshotBounds.end ? null : num(snapshot?.changePct);
+    const pointsInBounds = points.filter(point => inBounds(point.timestamp));
     points = pointsInBounds;
     const pointChanges = points.map((point) => num(point.changePct)).filter(Number.isFinite);
     const pointSpread = pointChanges.length
@@ -4078,6 +4140,8 @@ function buildSyntheticIndexSeries(
         });
       }
     }
+    // 实时补点也要在合并前过滤，避免下一时段开盘价覆盖前一段末值。
+    if (rightOpen) points = points.filter(point => inBounds(point.timestamp));
     if (relativeToFirst) {
       const firstPrice = points.find((point) => Number.isFinite(point.price))?.price;
       if (Number.isFinite(firstPrice) && firstPrice > 0) {
@@ -5786,7 +5850,13 @@ function buildAiSectorOverview(period) {
       };
     });
     const publicMembers = members.filter((item) => item.public);
+    // 板块点位仍取原始涨幅，个股展示和家数统一使用对外口径。
     const available = publicMembers.filter((item) => Number.isFinite(item.changePct));
+    const displayMembers = members.map(item => ({
+      ...item, changePct: constituentChange(ctx, item.symbol, period)
+    }));
+    const counted = displayMembers.filter(item => item.public && Number.isFinite(item.changePct));
+    const flat = counted.filter(item => item.changePct === 0).length;
     const changePct = available.length
       ? available.reduce((sum, item) => sum + item.changePct, 0) / available.length
       : null;
@@ -5799,10 +5869,11 @@ function buildAiSectorOverview(period) {
       publicCount: publicMembers.length,
       totalCount: members.length,
       coverage: publicMembers.length ? available.length / publicMembers.length : 0,
-      advances: available.filter((item) => item.changePct > 0).length,
-      declines: available.filter((item) => item.changePct < 0).length,
-      unchanged: available.filter((item) => item.changePct === 0).length,
-      members
+      advances: counted.filter(item => item.changePct > 0).length,
+      declines: counted.filter(item => item.changePct < 0).length,
+      unchanged: flat,
+      flat,
+      members: displayMembers
     };
   });
   const liveSectors = sectors.filter((sector) => Number.isFinite(sector.changePct));
@@ -5930,7 +6001,8 @@ function multiDayRowInPeriod(timestamp, period, market) {
     return parts.minutes >= clock.postStart && parts.minutes < clock.postEnd;
   }
   if (period === 'overnight') {
-    return parts.minutes < 240 || parts.minutes >= clock.postEnd;
+    return (parts.minutes < 240 && isUsMarketTradingDay(parts)) ||
+      (parts.minutes >= clock.postEnd && isUsMarketTradingDay(shiftEtCalendarDay(parts, 1)));
   }
   return false;
 }
@@ -5954,13 +6026,12 @@ function multiDaySessionDateKey(timestamp, market) {
 }
 
 function multiDayDateKey(timestamp, period, market) {
-  if (period === 'full' && market !== 'HK') return multiDaySessionDateKey(timestamp, market);
+  if (market !== 'HK' && (period === 'full' || period === 'overnight')) {
+    return multiDaySessionDateKey(timestamp, 'US');
+  }
   const parts = multiDayParts(timestamp, market);
   if (!isUsMarketTradingDay(parts) && market !== 'HK') return null;
   if (market === 'HK' && (parts.weekday === 0 || parts.weekday === 6)) return null;
-  if (period === 'overnight' && parts.hour < 4) {
-    return formatDateParts(shiftEtCalendarDay(parts, -1));
-  }
   return formatDateParts(parts);
 }
 
@@ -5989,8 +6060,8 @@ function periodSessionEndTs(dayKey, period, market = 'US') {
     );
   }
   if (period === 'overnight') {
-    const next = new Date(Date.UTC(year, month - 1, day + 1));
-    return etWallToEpoch(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 4, 0);
+    // dayKey 已经是夜盘结束所在的交易日。
+    return etWallToEpoch(year, month, day, 4, 0);
   }
   return etWallToEpoch(
     year,
@@ -6169,7 +6240,7 @@ function buildAiIndexPayload(period) {
   let declines = 0;
   let unchanged = 0;
   for (const item of publicMembers) {
-    const change = num(contexts.ai.store[item.symbol]?.[period]?.changePct);
+    const change = constituentChange(contexts.ai, item.symbol, period);
     if (!Number.isFinite(change)) continue;
     if (change > 0) advances += 1;
     else if (change < 0) declines += 1;
@@ -6201,6 +6272,7 @@ function buildAiIndexPayload(period) {
     advances,
     declines,
     unchanged,
+    flat: unchanged,
     constituentCount: publicMembers.length,
     source: `${source}（美股 + 港股）`,
     estimated: true,
@@ -6823,6 +6895,7 @@ function serveCanonicalMultiDayPayload(entry, stale) {
 }
 
 function snapshotMultiDayHistory(indexKey) {
+  if (!INDEX_MARKET_SECIDS[indexKey]) return { members: [], rows: {}, bases: {}, scope: 'snapshot' };
   const ctx = contexts?.[indexKey];
   if (!ctx) return { members: [], rows: {}, bases: {}, scope: 'snapshot' };
   const members = rankedMembers(
@@ -6923,6 +6996,7 @@ function canonicalPayloadFromHistory(indexKey, period, history, source) {
 }
 
 function buildCanonicalLocalFallback(indexKey, period) {
+  if (!INDEX_MARKET_SECIDS[indexKey]) return null;
   const cachedHistory = cachedIndexHistoryForCanonical(indexKey);
   if (cachedHistory) {
     const payload = canonicalPayloadFromHistory(
@@ -6996,32 +7070,50 @@ function loadCanonicalMultiDayCache() {
   }
 }
 
-function persistCanonicalMultiDayCache() {
+function scheduleCanonicalMultiDaySave() {
   const file = INDEX_CANONICAL_FILE;
   if (!file) return;
   if (canonicalMultiDayPersistTimer) return;
   canonicalMultiDayPersistTimer = setTimeout(() => {
     canonicalMultiDayPersistTimer = null;
-    persistCanonicalMultiDayCacheSync();
+    persistCanonicalMultiDayCache();
   }, 1500);
   canonicalMultiDayPersistTimer.unref?.();
 }
 
-function persistCanonicalMultiDayCacheSync() {
+let canonicalWrite = null;
+let canonicalDirty = false;
+
+function persistCanonicalMultiDayCache() {
   const file = INDEX_CANONICAL_FILE;
   if (!file) return;
-  try {
-    ensureDirs();
-    const compressed = zlib.gzipSync(
-      Buffer.from(JSON.stringify(canonicalMultiDayDiskPayload())),
-      { level: 6 }
-    );
-    const tempFile = `${file}.tmp`;
-    fs.writeFileSync(tempFile, compressed);
-    fs.renameSync(tempFile, file);
-  } catch (err) {
-    console.error('保存指数多日曲线缓存失败。', err.message);
-  }
+  clearTimeout(canonicalMultiDayPersistTimer);
+  canonicalMultiDayPersistTimer = null;
+  canonicalDirty = true;
+  if (canonicalWrite) return canonicalWrite;
+  // 同时只写一个临时文件。压缩过程中若有更新，再保存一次最新内容。
+  canonicalWrite = Promise.resolve().then(async () => {
+    const tempFile = file + '.tmp';
+    try {
+      while (canonicalDirty) {
+        canonicalDirty = false;
+        try {
+          const json = JSON.stringify(canonicalMultiDayDiskPayload());
+          const compressed = await new Promise((resolve, reject) => {
+            zlib.gzip(json, { level: 6 }, (err, data) => err ? reject(err) : resolve(data));
+          });
+          await fs.promises.writeFile(tempFile, compressed);
+          await fs.promises.rename(tempFile, file);
+        } catch (err) {
+          await fs.promises.unlink(tempFile).catch(() => {});
+          console.error('保存指数多日曲线缓存失败。', err.message);
+        }
+      }
+    } finally {
+      canonicalWrite = null;
+    }
+  });
+  return canonicalWrite;
 }
 
 function startCanonicalMultiDayRebuild(indexKey, period) {
@@ -7049,7 +7141,7 @@ function startCanonicalMultiDayRebuild(indexKey, period) {
     if (!payload?.rows?.length) return null;
     const ready = { ...payload, partial: false, days: 10, stale: false };
     rememberCanonicalMultiDayPayload(indexKey, period, ready);
-    persistCanonicalMultiDayCache();
+    scheduleCanonicalMultiDaySave();
     return ready;
   })().finally(() => {
     if (canonicalMultiDayInFlight.get(key) === task) canonicalMultiDayInFlight.delete(key);
@@ -7087,17 +7179,27 @@ async function getCanonicalMultiDayPayload(indexKey, period, options = {}) {
   }
 
   const task = startCanonicalMultiDayRebuild(indexKey, period);
-  if (wait) return task;
+  if (wait && indexKey !== 'ai') return task;
 
-  const winner = await Promise.race([
-    task.then((payload) => ({ payload })),
-    delay(boundMs).then(() => ({ timedOut: true }))
+  const result = task.then(payload => ({ payload }), error => {
+    if (indexKey !== 'ai') throw error;
+    console.error('AI 多日历史读取失败。', error.message);
+    return { payload: null };
+  });
+  const winner = wait ? await result : await Promise.race([
+    result, delay(boundMs).then(() => ({ timedOut: true }))
   ]);
   if (winner.payload?.rows?.length) return winner.payload;
   const latest = multiDayPayloadCache.get(canonicalMultiDayKey(indexKey, period));
   if (latest?.payload?.rows?.length && !latest.payload.partial) return latest.payload;
   if (reusable?.entry?.payload?.rows?.length) {
     return serveCanonicalMultiDayPayload(reusable.entry, true);
+  }
+  if (indexKey === 'ai') {
+    // 超时先用本地分钟线，完全冷启动则等待同一批历史请求。
+    const local = aiSnapshotPayload(period, 10);
+    if (local?.rows.length) return { ...local, stale: true };
+    return winner.timedOut ? (await result).payload : null;
   }
   const fallback = buildCanonicalLocalFallback(indexKey, period);
   if (fallback?.rows?.length) {
@@ -7277,27 +7379,28 @@ async function getAiHistoryMap(days) {
   const key = `lb${lookback}:${etDateString(Date.now())}`;
   const cached = aiHistoryCache.get(key);
   if (cached && Date.now() - cached.timestamp < 5 * 60 * 1000) return cached.rows;
-  if (aiHistoryInFlight.has(key)) return aiHistoryInFlight.get(key);
+  if (aiHistoryInFlight.has(key)) return aiHistoryInFlight.get(key).task;
+  // 慢成员尚未返回时，允许前台在等待预算耗尽后使用已到达的真实分钟线。
+  const partial = {};
   const task = Promise.all(
     getAiMultiDayMembers().map(async (item) => {
       const rows = compactHistoryRows(
         await fetchFutuHistory(item.symbol, lookback).catch(() => []),
         marketForSymbol(item.symbol)
       );
-      return [item.symbol, rows];
+      if (rows.length) partial[item.symbol] = rows;
     })
   )
-    .then((entries) => {
-      const rows = Object.fromEntries(entries);
-      if (historyMapHasRows(rows)) {
-        rememberBoundedCache(aiHistoryCache, key, { timestamp: Date.now(), rows }, 4);
+    .then(() => {
+      if (historyMapHasRows(partial) && aiHistoryInFlight.get(key)?.task === task) {
+        rememberBoundedCache(aiHistoryCache, key, { timestamp: Date.now(), rows: partial }, 4);
       }
-      return rows;
+      return partial;
     })
     .finally(() => {
-      aiHistoryInFlight.delete(key);
+      if (aiHistoryInFlight.get(key)?.task === task) aiHistoryInFlight.delete(key);
     });
-  aiHistoryInFlight.set(key, task);
+  aiHistoryInFlight.set(key, { task, partial });
   return task;
 }
 
@@ -7387,11 +7490,11 @@ function weightedPriceReturn(basePrices, nextPrices, weights, indexWeights) {
 
 // 指数常规盘收盘是已知的。全天其他时点按成分股相对该日常规盘收盘价的涨跌还原，
 // 所以夜盘开盘是夜盘那一笔的价格，盘后收盘是盘后最后一笔，而不是把整天起点钉在昨收上。
-function legacyRowKept(row, period, market, completedOnly, now) {
+function legacyRowKept(row, period, market, completedOnly, now, cutoff, openNight) {
   if (!Number.isFinite(row.ts) || row.ts > now) return false;
+  if (period === 'overnight' && !multiDayRowInPeriod(row.ts, period, market)) return false;
   // 夜盘多日线要带着当晚还在走的那一截，右端停在最新一分钟，而不是上一夜的 04:00。
-  if (completedOnly && period === 'overnight' && rowInOpenOvernight(row, market, now)) return true;
-  const cutoff = multiDayHistoryCutoff(period, market, now);
+  if (completedOnly && openNight && row.ts >= cutoff) return true;
   if (!(row.ts < cutoff)) return false;
   if (!completedOnly) return true;
   const end = periodSessionEndTs(row.dayKey, period, market);
@@ -7408,18 +7511,15 @@ function buildLegacyMultiDayComposite(
   dateWeights = null
 ) {
   const now = Date.now();
-  const dated = prepared.map((member) => ({
-    ...member,
-    rows: member.rows.filter((row) =>
-      legacyRowKept(
-        row,
-        period,
-        cutoffMarket || member.market || 'US',
-        completedOnly,
-        now
-      )
-    )
-  }));
+  const dated = prepared.map(member => {
+    const market = cutoffMarket || member.market || 'US';
+    const cutoff = multiDayHistoryCutoff(period, market, now);
+    const openNight = period === 'overnight' && market === 'US' && overnightWindowOpen(now);
+    const rows = member.rows.filter(row =>
+      legacyRowKept(row, period, market, completedOnly, now, cutoff, openNight)
+    );
+    return { ...member, rows };
+  });
   let allDates = [...new Set(dated.flatMap((member) => member.rows.map((row) => row.dayKey)))].sort();
   if (period === 'full') {
     const usCutoff = multiDayHistoryCutoff('full', 'US', now);
@@ -7568,7 +7668,7 @@ function buildAiHistoryComposite(
         : (historyMap[item.symbol] || [])
             .map((row) => ({
               ...row,
-              ts: parseMarketTimestamp(row.time, market)
+              ts: Number.isFinite(row.ts) ? row.ts : parseMarketTimestamp(row.time, market)
             }))
             .filter(
               (row) =>
@@ -7587,7 +7687,7 @@ function buildAiHistoryComposite(
             .sort((a, b) => a.ts - b.ts)
       )
         .map((row) =>
-          period === 'full'
+          period === 'full' || (period === 'overnight' && indexKey === 'ai')
             ? { ...row, dayKey: multiDaySessionDateKey(row.ts, 'US') }
             : row
         )
@@ -7621,7 +7721,18 @@ function buildAiHistoryComposite(
     return buildLegacyMultiDayComposite(prepared, days, anchor, period, usOnly && period !== 'full',
       null, dateWeights);
   }
-  const anchorDate = mostRecentCompletedTradingDate();
+  let anchorDate = mostRecentCompletedTradingDate();
+  // 历史源可能落后一个交易日，AI 可用最近有常规盘数据的交易日作等权锚点。
+  if (indexKey === 'ai') {
+    let latest = '';
+    for (const member of prepared) {
+      for (const row of member.rows) {
+        if (row.dayKey > latest && row.dayKey <= anchorDate &&
+            multiDayRowInPeriod(row.ts, 'regular', 'US')) latest = row.dayKey;
+      }
+    }
+    if (latest) anchorDate = latest;
+  }
   const { barsByDay, regularCloses, indexRegular, weights } = sessionIndexLevels(
     prepared,
     anchorDate,
@@ -7685,7 +7796,7 @@ function prepareAiHistoryRows(members, historyMap, period) {
       const rows = (historyMap[item.symbol] || [])
         .map((row) => ({
           ...row,
-          ts: parseMarketTimestamp(row.time, market)
+          ts: Number.isFinite(row.ts) ? row.ts : parseMarketTimestamp(row.time, market)
         }))
         .filter(
           (row) =>
@@ -7704,8 +7815,33 @@ function prepareAiHistoryRows(members, historyMap, period) {
   );
 }
 
+function aiSnapshotPayload(period, days) {
+  const key = `lb${Math.max(13, days)}:${etDateString(Date.now())}`;
+  const history = {};
+  const periods = period === 'full' ? ['overnight', 'pre', 'regular', 'post'] : [period];
+  for (const { symbol } of getAiMultiDayMembers()) {
+    const prices = new Map();
+    for (const part of periods) {
+      for (const point of collectStockMinutePoints(contexts.ai.store[symbol], part)) {
+        if (Number.isFinite(point.timestamp) && positivePrice(point.price)) {
+          prices.set(point.timestamp, point.price);
+        }
+      }
+    }
+    const received = aiHistoryInFlight.get(key)?.partial[symbol] || aiHistoryCache.get(key)?.rows[symbol];
+    for (const row of received || []) {
+      if (Number.isFinite(row.ts) && positivePrice(row.close)) prices.set(row.ts, row.close);
+    }
+    if (prices.size) history[symbol] = Array.from(prices, ([ts, close]) => ({ ts, close }));
+  }
+  return historyMapHasRows(history) ? aiPayloadFromHistory(period, days, history) : null;
+}
+
 async function buildAiMultiDayPayload(period, days) {
-  const historyMap = await getAiHistoryMap(days);
+  return aiPayloadFromHistory(period, days, await getAiHistoryMap(days));
+}
+
+function aiPayloadFromHistory(period, days, historyMap) {
   const multiDayMembers = getAiMultiDayMembers();
   const eligible =
     period === 'full'
@@ -7921,6 +8057,7 @@ function clearIndexCaches(indexKey) {
   indexGiwFailureUntil.delete(indexKey);
   indexFutuWebFailureUntil.delete(indexKey);
   indexQuoteCache.delete(indexKey);
+  indexQuoteFailures.delete(indexKey);
   invalidateCompositeCaches(indexKey);
 }
 
@@ -7990,6 +8127,121 @@ function serveStatic(req, res) {
   });
 }
 
+// Futu often copies the regular update time (even 15:59:59) to both quotes.
+// A distinct timestamp, however, can identify a retained, older session.
+function extendedCloseDate(time) {
+  const ts = parseEtTimestamp(time);
+  if (ts == null) return null;
+  const parts = getEtParts(new Date(ts));
+  if (parts.minutes < 570 || !isUsMarketTradingDay(parts)) {
+    return mostRecentCompletedTradingDate(ts);
+  }
+  return formatDateParts(parts);
+}
+
+// Only the overnight and (once started) pre-market ranges belong to the new day.
+// Futu time can be the last regular trade, so use the observation label for age.
+function newDayRange(stock, status) {
+  const asOf = Date.parse(status.lastUpdated);
+  const periods = status.session === 'pre' ? ['overnight', 'pre'] : ['overnight'];
+  let high = null;
+  let low = null;
+  for (const period of periods) {
+    const value = stock[period];
+    if (!value || /暂无|上一交易日收盘/.test(value.label)) continue;
+    const observed = parseEtTimestamp(value.label);
+    if (observed != null && Number.isFinite(asOf)) {
+      const bounds = sessionBounds(period, asOf);
+      if (observed < bounds.start || observed >= bounds.end) continue;
+    }
+    const top = positivePrice(value.high) ?? positivePrice(value.price);
+    const bottom = positivePrice(value.low) ?? positivePrice(value.price);
+    if (top) high = Math.max(high ?? top, top);
+    if (bottom) low = Math.min(low ?? bottom, bottom);
+  }
+  return { high, low };
+}
+
+function extendedSessionFields(stock, status, statsPeriod = null) {
+  const session = status?.session;
+  const regular = stock.regular;
+  // Sina can leave a stale regular quote in place if either input was missing.
+  // For restored snapshots only the stored prices are available.
+  const source = quoteInputs.get(stock);
+  const prior = positivePrice(round(source ? source.priorClose : stock.prevClose, 3));
+  const closed = positivePrice(round(source ? source.lastPrice : regular?.price, 3));
+  const live = session === 'regular';
+  const us = (stock.market || marketForSymbol(stock.symbol)) === 'US';
+  const reliable = us && SESSION_LABELS[session] && (!source || (source.session === 'regular') === live);
+
+  function baseFor(value) {
+    if (!reliable || /暂无/.test(value.label)) return null;
+    // A placeholder has no trade timestamp. Its time can predate the current close.
+    if (value.label === '上一交易日收盘') return live ? prior : closed;
+    if (!positivePrice(value.price)) return null;
+
+    if (value.time && value.time !== regular?.time) {
+      const date = extendedCloseDate(value.time);
+      const asOf = Date.parse(status.lastUpdated);
+      const regularDate = extendedCloseDate(regular?.time) || stock.tradeDate;
+      const latest = Number.isFinite(asOf) ? mostRecentCompletedTradingDate(asOf)
+        : live && regularDate ? previousIndexDate(regularDate) : regularDate;
+      if (date && latest && date !== latest) {
+        // While trading, prevClose is the only completed close we know.
+        return !live && date === previousIndexDate(latest) ? prior : null;
+      }
+    }
+    if (live) return prior;
+    if (!closed) return null;
+
+    // Only a source rate can disambiguate a carried post with no afterTime.
+    // The internal fallback percentage is itself calculated from prior.
+    const reported = reportedAfterRates.get(value);
+    if (reported != null && prior && round(reported) === round(pct(prior, value.price)) &&
+        round(reported) !== round(pct(closed, value.price))) return prior;
+    return closed;
+  }
+
+  function serialize(value, basePrice = baseFor(value)) {
+    if (!basePrice) return { ...value, basePrice: null, change: null };
+    if (value.label === '上一交易日收盘') {
+      return { ...value, price: basePrice, basePrice, change: 0, changePct: 0 };
+    }
+    if (!positivePrice(value.price)) return { ...value, basePrice, change: null };
+    return {
+      ...value, basePrice,
+      change: round(value.price - basePrice, 3),
+      changePct: round(pct(basePrice, value.price), 2)
+    };
+  }
+
+  // Counts need only one return. Avoid date/range work for unrelated sessions.
+  if (statsPeriod === 'post' || statsPeriod === 'overnight') {
+    return { [statsPeriod]: serialize(stock[statsPeriod] || sessionValue()) };
+  }
+  let full = stock.full || sessionValue();
+  const pendingRoll = session === 'pre' && closed && round(stock.prevClose, 3) !== closed;
+  if (us && (session === 'overnight' || pendingRoll)) {
+    full = serialize(full, reliable ? closed : null);
+    if (!statsPeriod) Object.assign(full, newDayRange(stock, status));
+  }
+  if (statsPeriod === 'full') return { full };
+  return {
+    post: serialize(stock.post || sessionValue()),
+    overnight: serialize(stock.overnight || sessionValue()),
+    full
+  };
+}
+
+function constituentChange(ctx, symbol, period) {
+  const stock = ctx.store[symbol];
+  if (!stock) return null;
+  if (period === 'post' || period === 'overnight' || period === 'full') {
+    return num(extendedSessionFields(stock, ctx.status, period)[period].changePct);
+  }
+  return num(stock[period]?.changePct);
+}
+
 function dataPayload(requestedIndex, includeRaw = false) {
   const ctx = contexts[requestedIndex];
   const officialIndex = Boolean(INDEX_MARKET_SECIDS[requestedIndex]);
@@ -8028,9 +8280,7 @@ function dataPayload(requestedIndex, includeRaw = false) {
         ...stockPriceRanges(raw, item.symbol),
         regular: raw.regular || sessionValue(),
         pre: raw.pre || sessionValue(),
-        post: raw.post || sessionValue(),
-        overnight: raw.overnight || sessionValue(),
-        full: raw.full || sessionValue(),
+        ...extendedSessionFields(raw, ctx.status),
         tradeDate: raw.tradeDate || null,
         sector: item.sector || null,
         sectorKey: item.sectorKey || null,
@@ -8079,7 +8329,19 @@ const STOCK_KLINE_TIMEOUT_MS = 6000;
 const STOCK_KLINE_PERIODS = { US: ['overnight', 'pre', 'regular', 'post'], HK: ['regular'] };
 const klineInFlight = new Map();
 
-function normalizeStockKline({ stock, market, session, now }, period, rows) {
+function stockKlineWindow({ market, session, now }, period) {
+  if (market === 'HK') {
+    const window = hongKongSessionBounds(period, now);
+    return session === 'regular' || window.end <= now
+      ? window : hongKongSessionBounds(period, now - 86400000);
+  }
+  const ref = period === session || period === 'full'
+    ? now : mostRecentCompletedIndexPeriodReference(period, now);
+  return marketSessionBounds(period, market, ref);
+}
+
+function normalizeStockKline(context, period, rows, bounds = stockKlineWindow(context, period)) {
+  const { stock, market } = context;
   // 各段已经单独校验。全天快照可能只有盘前高低价，不能用它裁掉夜盘。
   const authoritativeRange = period === 'full' ? null : stock?.[period];
   const rangeHigh = num(authoritativeRange?.high);
@@ -8102,9 +8364,6 @@ function normalizeStockKline({ stock, market, session, now }, period, rows) {
     normalizedByTs.set(ts, { ...row, ts });
   }
   const normalizedRows = [...normalizedByTs.values()].sort((a, b) => a.ts - b.ts);
-  const lastTs = normalizedRows[normalizedRows.length - 1]?.ts;
-  const referenceTs = period === session || period === 'full' ? now : lastTs ?? now;
-  const bounds = marketSessionBounds(period, market, referenceTs);
   return {
     rows: normalizedRows.filter(row => row.ts >= bounds.start && row.ts <= bounds.end),
     bounds
@@ -8122,8 +8381,10 @@ function hasStockKlineCoverage({ market, session, now }, period, result) {
   return true;
 }
 
-function stockKlineWindows({ market, now }) {
-  const bounds = marketSessionBounds('full', market, now);
+function stockKlineWindows(context) {
+  const { market, now } = context;
+  const bounds = stockKlineWindow(context, 'full');
+  if (market === 'HK') return [{ period: 'regular', window: bounds }];
   // 用全天窗口对应的交易日中午定位各段，兼容夜盘跨日、休市和提前收盘。
   return STOCK_KLINE_PERIODS[market].map(period => ({
     period, window: marketSessionBounds(period, market, bounds.end - 8 * 3600000)
@@ -8146,10 +8407,9 @@ function localStockKline(context, period, segment) {
       ? { ...result, stale: true, partial: true } : null;
   }
   // 换日后，上一晚的分钟线可能已移入 minuteHistory。
-  const points = segment
-    ? collectStockMinutePoints(stock, period, segment.start, segment.end)
-        .filter(point => point.timestamp >= segment.start && point.timestamp <= segment.end)
-    : unpackMinuteSeries(stock?.minutes?.[period]);
+  const window = segment || stockKlineWindow(context, period);
+  const points = collectStockMinutePoints(stock, period, window.start, window.end)
+    .filter(point => point.timestamp >= window.start && point.timestamp <= window.end);
   const rows = points.map(point => ({
     time: point.time || formatMarketTimestamp(point.timestamp, market),
     ts: point.timestamp,
@@ -8159,7 +8419,7 @@ function localStockKline(context, period, segment) {
     close: point.price,
     volume: null
   }));
-  const result = normalizeStockKline(context, period, rows);
+  const result = normalizeStockKline(context, period, rows, window);
   return hasStockKlineCoverage(context, period, result) ? { ...result, stale: true } : null;
 }
 
@@ -8200,7 +8460,7 @@ async function fetchStockKline(context, period, signal, deadline, segment) {
       );
     }
   }
-  return rows?.length ? normalizeStockKline(context, period, rows) : null;
+  return rows?.length ? normalizeStockKline(context, period, rows, segment) : null;
 }
 
 function saveStockMinutes(stock, period, rows) {
@@ -8249,13 +8509,12 @@ function startStockKline(context, period, key, segment) {
 }
 
 async function readStockKline(context, period, client, segment) {
-  const { symbol, session, market, now } = context;
+  const { symbol, session, now } = context;
   const key = `${symbol}:${period}`;
   const cached = klineCache.get(key);
-  const live = period === session || period === 'full';
-  const window = segment || (live && marketSessionBounds(period, market, now));
-  const usable = hasStockKlineCoverage(context, period, cached) &&
-    (!window || cached.bounds.end === window.end);
+  const live = period === session || (period === 'full' && session !== 'closed');
+  const window = segment || stockKlineWindow(context, period);
+  const usable = cached?.bounds?.end === window.end && hasStockKlineCoverage(context, period, cached);
   // 收盘前的最后一次缓存可能缺最后几根线，跨时段后先刷新再用长 TTL。
   const transitioned = cached && cached.session !== session &&
     (period === 'full' || cached.session === period);
@@ -8270,10 +8529,19 @@ async function readStockKline(context, period, client, segment) {
     }
     flight = startStockKline(context, period, key, segment);
   }
-  // 旧数据立即响应，后台刷新独立于 HTTP 连接。全天合成则等待分段刷新。
+  // 短等同一笔刷新。超时后它仍受原有六秒截止时间约束，下一次轮询可命中新值。
   if (stale && !segment) {
     flight.background = true;
-    return stale;
+    let timer;
+    try {
+      const result = await Promise.race([
+        flight.promise,
+        new Promise(resolve => { timer = setTimeout(resolve, 1250); })
+      ]);
+      return result?.bounds.end === window.end && !result.stale && !result.partial ? result : stale;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   flight.waiters++;
   const leave = () => {
@@ -8283,7 +8551,7 @@ async function readStockKline(context, period, client, segment) {
   try {
     const result = await flight.promise;
     // 提前收盘日前一晚仍可能从 20:00 开始，按结束点匹配分段所属交易日。
-    if (result && (!segment || result.bounds.end === segment.end)) return result;
+    if (result?.bounds.end === window.end) return result;
     return stale || localStockKline(context, period, segment);
   } finally {
     client.removeEventListener('abort', leave);
@@ -8297,12 +8565,18 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, { ok: false, error: '行情服务繁忙，请稍后重试' }, 503);
     return;
   }
-  if (heavyRequest) {
-    activeHeavyRequests += 1;
-    res.once('close', () => {
-      activeHeavyRequests = Math.max(0, activeHeavyRequests - 1);
-    });
+  if (heavyRequest) activeHeavyRequests++;
+  try {
+    await handleRequest(req, res, url);
+  } catch (err) {
+    console.error('请求处理失败。', err.message);
+    if (!res.destroyed && !res.headersSent) sendJson(res, { ok: false, error: '请求处理失败' }, 500);
+  } finally {
+    if (heavyRequest) activeHeavyRequests--;
   }
+});
+
+async function handleRequest(req, res, url) {
   const index = url.searchParams.get('index');
   const requestedIndex = INDEX_KEYS.includes(index) ? index : 'sox';
   if (url.pathname === '/api/data') {
@@ -8434,9 +8708,7 @@ const server = http.createServer(async (req, res) => {
         market: raw.market || marketForSymbol(symbol),
         regular: raw.regular || sessionValue(),
         pre: raw.pre || sessionValue(),
-        post: raw.post || sessionValue(),
-        overnight: raw.overnight || sessionValue(),
-        full: raw.full || sessionValue(),
+        ...extendedSessionFields(raw, quoteContext.status),
         tradeDate: raw.tradeDate || null
       }
     });
@@ -8896,13 +9168,11 @@ const server = http.createServer(async (req, res) => {
       let advances = 0;
       let declines = 0;
       let unchanged = 0;
-      const constituentStatsPeriod = period === 'full' ? 'full' : period;
       const stockContext = contexts[indexKey];
       for (const item of stockContext?.constituents || []) {
-        const stock = stockContext.store[item.symbol];
-        const stockChange =
-          num(stock?.[constituentStatsPeriod]?.changePct) ??
-          num(stock?.regular?.changePct);
+        const stockChange = constituentChange(stockContext, item.symbol, period) ??
+          (period === 'pre' || (period === 'full' && !periodTrading)
+            ? num(stockContext.store[item.symbol]?.regular?.changePct) : null);
         if (!Number.isFinite(stockChange)) continue;
         if (stockChange > 0) advances += 1;
         else if (stockChange < 0) declines += 1;
@@ -8946,6 +9216,7 @@ const server = http.createServer(async (req, res) => {
         advances,
         declines,
         unchanged,
+        flat: unchanged,
         constituentCount: stockContext?.constituents?.length ?? null,
         week52High: positivePrice(yearRange?.high),
         week52Low: positivePrice(yearRange?.low),
@@ -8985,7 +9256,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   serveStatic(req, res);
-});
+}
 
 async function start() {
   ensureDirs();
@@ -9036,12 +9307,15 @@ async function start() {
   }, REFRESH_MS);
 }
 
+let shuttingDown = false;
 for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.once(signal, () => {
+  process.once(signal, async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     persistStoresSync();
     persistMinuteSnapshotsSync();
     persistIndexTrendSnapshotsSync();
-    persistCanonicalMultiDayCacheSync();
+    await persistCanonicalMultiDayCache();
     process.exit(0);
   });
 }
@@ -9051,6 +9325,9 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     stockPriceRanges,
     validHistoryRange,
     mergeFutu,
+    mergeSina,
+    buildAiIndexPayload, buildAiPeriodRows, buildAiMultiDayPayload, subSessionBounds,
+    multiDayDateKey, multiDayRowInPeriod, snapshotMultiDayHistory, buildCanonicalLocalFallback,
     fetchFutuMeta,
     loadAllTimeMetaCache,
     rememberAllTimeMeta,
@@ -9111,7 +9388,9 @@ if (process.env.SOX_SKIP_LISTEN === '1') {
     readMinuteSnapshotStreaming,
     getCanonicalMultiDayPayload,
     loadCanonicalMultiDayCache,
-    persistCanonicalMultiDayCacheSync,
+    persistCanonicalMultiDayCache, persistMinuteSnapshotsSync,
+    readStockKline, stockKlineWindow, fetchIndexQuoteFallback,
+    __activeHeavyRequests: () => activeHeavyRequests,
     refreshCanonicalMultiDayCaches,
     lookupCanonicalMultiDayEntry,
     canonicalForegroundWaitMs,

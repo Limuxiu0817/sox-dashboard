@@ -5,6 +5,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const snapshotDir = fs.mkdtempSync(path.join(__dirname, 'minute-io-'));
+const snapshotFile = path.join(snapshotDir, 'minute_snapshots.json.gz');
+process.env.MINUTE_SNAPSHOT_FILE = snapshotFile;
 const server = require('../server');
 
 function point(ts, price, extra = {}) {
@@ -93,6 +96,46 @@ async function testStreamingLoadPrunesAndKeepsFormat() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+async function testShutdownPersistence() {
+  const now = Date.now();
+  const stock = { minutes: { regular: [point(now, 142)] } };
+  server.__setContexts({ sox: { store: { NVDA: stock } } });
+  const temps = ['.json.tmp', '.tmp', '.stream.tmp'].map(suffix => snapshotFile + suffix);
+  for (const file of temps) fs.writeFileSync(file, 'unfinished');
+  const unrelated = path.join(snapshotDir, 'other.tmp');
+  fs.writeFileSync(unrelated, 'leave alone');
+  await server.loadMinuteSnapshots();
+  assert.ok(temps.every(file => !fs.existsSync(file)));
+  assert.ok(fs.existsSync(unrelated));
+
+  server.persistMinuteSnapshotsSync();
+  const saved = fs.readFileSync(snapshotFile);
+  const parsed = JSON.parse(zlib.gunzipSync(saved));
+  assert.strictEqual(parsed.version, 2);
+  assert.strictEqual(parsed.indexes.sox.NVDA.minutes.regular[0].price, 142);
+  assert.ok(temps.every(file => !fs.existsSync(file)));
+
+  const originalPath = process.env.PATH;
+  const read = fs.readFileSync;
+  let readTemp = false;
+  try {
+    // gzip 不存在时禁止读取临时 JSON 回退成整块压缩。
+    process.env.PATH = snapshotDir;
+    fs.readFileSync = (file, ...args) => {
+      if (file === temps[0]) readTemp = true;
+      return read(file, ...args);
+    };
+    stock.minutes.regular.push(point(now + 60000, 151));
+    server.persistMinuteSnapshotsSync();
+  } finally {
+    fs.readFileSync = read;
+    process.env.PATH = originalPath;
+  }
+  assert.strictEqual(readTemp, false);
+  assert.deepStrictEqual(fs.readFileSync(snapshotFile), saved);
+  assert.ok(temps.every(file => !fs.existsSync(file)));
+}
+
 function testEmptyHistoryIsNotUsable() {
   assert.strictEqual(server.historyMapHasRows({ NVDA: [], AMD: [] }), false);
   assert.strictEqual(server.historyMapHasRows({ NVDA: [{ close: 1 }] }), true);
@@ -125,6 +168,7 @@ async function main() {
   testCompactMinuteSeriesCoalescesAndDropsInvalid();
   testPruneMinuteHistoryKeepsWindow();
   await testStreamingLoadPrunesAndKeepsFormat();
+  await testShutdownPersistence();
   testEmptyHistoryIsNotUsable();
   await testCanonicalEmptyResultIsNotCached();
   console.log('minute snapshot tests passed');
@@ -132,5 +176,5 @@ async function main() {
 
 main().catch((err) => {
   console.error(err);
-  process.exit(1);
-});
+  process.exitCode = 1;
+}).finally(() => fs.rmSync(snapshotDir, { recursive: true, force: true }));

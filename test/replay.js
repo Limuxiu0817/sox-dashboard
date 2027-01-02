@@ -26,6 +26,7 @@ for (const field of ['indexChartPrice', 'indexChartChange', 'indexChartChangeVal
   els[field] = { classList: { toggle() {} } };
 }
 els.indexChartBasis = { hidden: true, textContent: '' };
+els.indexChangePeriod = { hidden: true };
 for (const [start, end] of [
   ['function inspectIndexQuote', 'function inspectModalQuote']
 ]) {
@@ -125,10 +126,35 @@ assert.equal(ui.indexQuote(multi).price, 10215.48);
 state.data.session = 'post';
 assert.equal(ui.indexQuoteBasis(full), '');
 assert.equal(basis(full), '');
-assert.equal(ui.indexQuoteBasis(multi), '');
+assert.equal(ui.indexQuoteBasis(multi), '全天结束价');
 assert.equal(ui.indexQuoteBasis({ ...full, period: 'regular' }), '');
 assert.equal(ui.indexQuoteBasis({ ...full, tradingDay: false }), '官方收盘');
 assert.equal(ui.indexQuoteBasis({ ...multi, tradingDay: false }), '全天结束价');
 assert.equal(ui.indexQuoteBasis(null), '');
 ui.renderIndexQuoteBasis(null, false);
 assert.equal(els.indexChartBasis.hidden, true);
+
+const history = { ...multi, tradingDay: true, rows: [{ ...rows[1], dayKey: date }] };
+for (const session of ['overnight', 'pre', 'regular', 'post', 'closed']) {
+  state.data.session = session;
+  for (const tradingDay of [true, false]) {
+    const payload = { ...history, tradingDay };
+    badges(payload, '回放 12/18');
+    assert.equal(els.phoneRefreshHint.textContent, session === 'closed' ? '非交易时段' : '历史走势');
+    assert.equal(ui.indexQuote(payload), payload);
+    assert.equal(basis(payload), '全天结束价');
+    assert.equal(els.indexChangePeriod.hidden, false);
+    assert.equal(basis(payload, true), '');
+    assert.equal(els.indexChangePeriod.hidden, true);
+  }
+}
+state.data.session = 'overnight';
+assert.equal(basis({ ...history, rows: [] }), '');
+assert.equal(basis({ ...history, period: 'post' }), '');
+assert.equal(els.indexChangePeriod.hidden, true);
+state.indexChartMeta = { ...history, period: 'regular' };
+ui.renderQuoteMode();
+assert.equal(els.sessionBadge.textContent, '历史回放');
+assert.equal(els.phoneRefreshHint.textContent, '10 秒刷新');
+const html = fs.readFileSync(require.resolve('../public/index.html'), 'utf8');
+assert.match(html, /id="indexChartChangeValue"[^>]*>--<\/span>\s*<span id="indexChangePeriod" hidden>最近一日<\/span>\s*<\/div>/);

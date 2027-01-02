@@ -119,7 +119,7 @@ async function testOfficial() {
     global.fetch = async () => { throw new Error('offline'); };
     await server.syncIndexConstituent('sox');
     near(server.indexWeightsForDate('sox', date).NVDA, 0.13);
-    near(server.indexWeightsForDate('sox', '2027-01-12').NVDA, fallbackWeights('sox', lists.sox).NVDA);
+    near(server.indexWeightsForDate('sox', '2027-01-12').NVDA, 0.13);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
